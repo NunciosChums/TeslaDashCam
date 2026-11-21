@@ -6,6 +6,7 @@
 import AVFoundation
 import AppKit
 import Foundation
+import MapKit
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let root = args.first else {
@@ -102,14 +103,18 @@ print("  경로 \(route.count)점")
 let map = await MapMaker.make(route: route)
 if let map {
     print("  그림 \(Int(map.image.size.width))×\(Int(map.image.size.height)) 포인트")
-    // 좌표 → 그림 좌표가 제대로 뒤집혔는지: 북쪽 점이 더 위(y 작음)에 와야 한다
-    if let first = route.first, let last = route.last {
-        let p = map.project(first.latitude, first.longitude)
-        let q = map.project(last.latitude, last.longitude)
-        print(String(format: "  처음 (%.5f, %.5f) → (%.1f, %.1f)", first.latitude, first.longitude, p.x, p.y))
-        print(String(format: "  끝   (%.5f, %.5f) → (%.1f, %.1f)", last.latitude, last.longitude, q.x, q.y))
-        let northIsUp = (first.latitude > last.latitude) == (p.y < q.y)
-        print("  위아래 방향: \(northIsUp ? "맞음 (북쪽이 위)" : "⚠︎ 뒤집힘")")
+    // 좌표 → 그림 좌표 방향. 경로가 거의 동서 방향이어도 알 수 있도록
+    // 지도 가운데에서 일부러 멀리 떨어진 네 점을 찍어 본다.
+    if let r = MapMaker.region(for: route) {
+        let dy = r.span.latitudeDelta / 4, dx = r.span.longitudeDelta / 4
+        let north = map.project(r.center.latitude + dy, r.center.longitude)
+        let south = map.project(r.center.latitude - dy, r.center.longitude)
+        let west = map.project(r.center.latitude, r.center.longitude - dx)
+        let east = map.project(r.center.latitude, r.center.longitude + dx)
+        print(String(format: "  북 y %.1f / 남 y %.1f  →  %@", north.y, south.y,
+                     north.y < south.y ? "북쪽이 위 (맞음)" : "⚠︎ 위아래 뒤집힘"))
+        print(String(format: "  서 x %.1f / 동 x %.1f  →  %@", west.x, east.x,
+                     west.x < east.x ? "동쪽이 오른쪽 (맞음)" : "⚠︎ 좌우 뒤집힘"))
     }
     if let tiff = map.image.tiffRepresentation,
        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {

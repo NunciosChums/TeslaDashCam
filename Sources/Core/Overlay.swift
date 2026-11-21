@@ -141,6 +141,23 @@ enum Overlay {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    /// 뒤집힌 문맥(왼쪽 위 기준)에 그림을 똑바로 그린다.
+    ///
+    /// 그냥 NSImage 에 맡기면 안 된다. 같은 문맥에서 `draw(in:)` 은 똑바로 나오는데
+    /// `draw(in:from:operation:fraction:)` 은 위아래가 뒤집혀 나온다 (확인함). 투명도를 주려면
+    /// 뒤집히는 쪽을 써야 해서, 아예 CGImage 를 직접 그리고 뒤집기를 여기서 한 번만 한다.
+    static func drawImage(_ image: NSImage, in rect: CGRect, alpha: CGFloat = 1) {
+        guard let cg = NSGraphicsContext.current?.cgContext,
+              let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        cg.saveGState()
+        cg.setAlpha(alpha)
+        cg.interpolationQuality = .high
+        cg.translateBy(x: rect.minX, y: rect.maxY)      // CGContext 는 y 가 위로 간다
+        cg.scaleBy(x: 1, y: -1)
+        cg.draw(bitmap, in: CGRect(origin: .zero, size: rect.size))
+        cg.restoreGState()
+    }
+
     /// 글자 상자 크기. 재는 방식과 그리는 방식이 어긋나지 않게 한곳에 둔다.
     static func labelSize(_ text: String, _ s: Double) -> CGSize {
         let fontSize = max(14, 34 * s)
@@ -221,8 +238,7 @@ enum Overlay {
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(roundedRect: CGRect(x: x, y: y, width: side, height: side),
                      xRadius: 12 * s, yRadius: 12 * s).addClip()
-        map.image.draw(in: CGRect(x: x, y: y, width: side, height: side),
-                       from: .zero, operation: .sourceOver, fraction: 0.92)
+        drawImage(map.image, in: CGRect(x: x, y: y, width: side, height: side), alpha: 0.92)
 
         if map.routePoints.count > 1 {
             let path = NSBezierPath()
@@ -307,8 +323,8 @@ enum Overlay {
         let size = crop.size
         let k = min(slotW / size.width, slotH / size.height)
         let iw = size.width * k, ih = size.height * k
-        crop.draw(in: CGRect(x: x + inset + (slotW - iw) / 2,
-                             y: pad + inset + th + 4 * s + (slotH - ih) / 2,
-                             width: iw, height: ih))
+        drawImage(crop, in: CGRect(x: x + inset + (slotW - iw) / 2,
+                                   y: pad + inset + th + 4 * s + (slotH - ih) / 2,
+                                   width: iw, height: ih))
     }
 }
