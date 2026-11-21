@@ -15,6 +15,7 @@ struct SidePanel: View {
             VStack(alignment: .leading, spacing: 18) {
                 overlaySection
                 trimSection
+                addressSection
                 violationSection
                 plateSection
                 exportSection
@@ -91,6 +92,34 @@ struct SidePanel: View {
         .controlSize(.small)
     }
 
+    // MARK: 주소
+
+    private var addressSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                SectionLabel("주소")
+                Spacer()
+                if model.typedAddress != nil {
+                    Button("자동으로") { model.addressOverride = "" }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                } else if let found = model.detectedAddress {
+                    Button("찾은 주소 넣고 고치기") { model.addressOverride = found }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
+            }
+            TextField(model.detectedAddress ?? "주소를 찾지 못했습니다", text: $model.addressOverride)
+                .textFieldStyle(.roundedBorder)
+            Text(model.typedAddress == nil
+                 ? "애플 지도에서 찾은 주소입니다. 고치려면 적어 넣으세요."
+                 : "직접 적은 주소를 영상과 신고 정보에 씁니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     // MARK: 위반 내용
 
     private var violationSection: some View {
@@ -109,6 +138,7 @@ struct SidePanel: View {
                     Image(systemName: "chevron.down")
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
             }
         }

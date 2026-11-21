@@ -56,6 +56,8 @@ struct OverlayFeed {
     var options: OverlayOptions
     var map: MapBackdrop?
     var addressTrack: [AddressStamp]
+    /// 사람이 직접 적은 주소. 있으면 지오코더가 찾은 것 대신 이것을 쓴다.
+    var addressOverride: String?
     var note: String
     /// 고른 차의 번호판 표시. 구간 내내 같은 값이라 시각에 따라 달라지지 않는다.
     var plate: PlateOverlay?
@@ -66,7 +68,8 @@ struct OverlayFeed {
                             sei: telemetry.frame(at: clipSec),
                             options: options,
                             map: map,
-                            address: options.location ? address(in: addressTrack, at: clipSec) : nil,
+                            address: options.location
+                                ? (addressOverride ?? address(in: addressTrack, at: clipSec)) : nil,
                             note: note,
                             plate: plate)
     }

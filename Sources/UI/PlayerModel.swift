@@ -36,6 +36,8 @@ final class PlayerModel: ObservableObject {
     @Published var mode: ExportMode = .overlay
     /// 영상에 입히는 위반 내용
     @Published var note = ""
+    /// 직접 적은 주소. 비워 두면 애플 지도에서 찾은 것을 쓴다.
+    @Published var addressOverride = ""
 
     // 앞차 번호판
     @Published private(set) var plate: PlateResult?
@@ -279,6 +281,20 @@ final class PlayerModel: ObservableObject {
 
     // MARK: 오버레이
 
+    /// 애플 지도에서 찾은, 지금 위치의 주소
+    var detectedAddress: String? {
+        guard let comp else { return nil }
+        return address(in: addressTrack, at: comp.timeline.clipSeconds(position, origin: clip.start))
+    }
+
+    /// 직접 적은 것이 있으면 그것, 없으면 찾은 것
+    var typedAddress: String? {
+        let typed = addressOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty ? nil : typed
+    }
+
+    var currentAddress: String? { typedAddress ?? detectedAddress }
+
     /// 지금 화면에 겹쳐 보여 줄 것. 내보내기도 같은 내용을 쓴다.
     var overlayState: OverlayState {
         guard let comp else { return OverlayState(options: options) }
@@ -287,7 +303,7 @@ final class PlayerModel: ObservableObject {
                             sei: telemetry.frame(at: clipSec),
                             options: options,
                             map: map,
-                            address: options.location ? address(in: addressTrack, at: clipSec) : nil,
+                            address: options.location ? currentAddress : nil,
                             note: note,
                             plate: plateOverlay)
     }
@@ -304,14 +320,15 @@ final class PlayerModel: ObservableObject {
         let clipSec = comp.timeline.clipSeconds(position, origin: clip.start)
         let sei = telemetry.frame(at: clipSec)
         let coordinate = sei.hasLocation ? coordText(sei!.latitude, sei!.longitude) : "—"
-        let known = address(in: addressTrack, at: clipSec)
         let text: String
-        if !sei.hasLocation {
+        if let typed = typedAddress {
+            text = typed                                   // 직접 적었으면 표시 여부와 상관없이 그대로
+        } else if !sei.hasLocation {
             text = clip.event?.place ?? "—"
         } else if !options.location {
             text = "위치 표시가 꺼져 있습니다"
         } else {
-            text = known ?? (addressState == .failed ? "가져오지 못함" : "주소 찾는 중…")
+            text = detectedAddress ?? (addressState == .failed ? "가져오지 못함" : "주소 찾는 중…")
         }
         return (stamp(comp.timeline.wallTime(position)), text, coordinate)
     }
@@ -320,7 +337,8 @@ final class PlayerModel: ObservableObject {
 
     private func feed(for range: (a: Double, b: Double)) -> OverlayFeed {
         OverlayFeed(clipStart: clip.start, telemetry: telemetry, options: options,
-                    map: map, addressTrack: addressTrack, note: note, plate: plateOverlay)
+                    map: map, addressTrack: addressTrack, addressOverride: typedAddress,
+                    note: note, plate: plateOverlay)
     }
 
     private func meta(at t: Double) -> ExportMeta {
