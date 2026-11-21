@@ -59,7 +59,9 @@ enum MapMaker {
         options.region = region
         options.size = CGSize(width: side, height: side)
         options.mapType = .mutedStandard                 // 경로가 묻히지 않는 차분한 모양
-        options.pointOfInterestFilter = .excludingAll    // 상호 핀은 빼고 도로·지명만
+        // 애플이 아는 장소(상호·병원·주유소 등)를 같이 보여 준다. 어디였는지 알아보는 데
+        // 도로명보다 빠를 때가 많다. 표시 밀도는 애플이 지도 크기에 맞춰 알아서 줄인다.
+        options.pointOfInterestFilter = .includingAll
         options.showsBuildings = true
         options.appearance = NSAppearance(named: .darkAqua)
 
