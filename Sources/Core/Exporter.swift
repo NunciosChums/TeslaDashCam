@@ -10,6 +10,7 @@
 
 import AVFoundation
 import AppKit
+import CoreImage
 import CoreLocation
 import UniformTypeIdentifiers
 
@@ -57,10 +58,10 @@ struct OverlayFeed {
     var map: MapBackdrop?
     var addressTrack: [AddressStamp]
     var note: String
-    /// 합성 시간 t 와 그 프레임 그림 → 번호판 표시 (없으면 nil)
-    var plateAt: ((Double, NSImage?) -> PlateOverlay?)?
+    /// 합성 시간 t 와 그 프레임 → 번호판 표시 (없으면 nil)
+    var plateAt: ((Double, CIImage?) -> PlateOverlay?)?
 
-    func state(at t: Double, timeline: Timeline, frame: NSImage?) -> OverlayState {
+    func state(at t: Double, timeline: Timeline, frame: CIImage?) -> OverlayState {
         let clipSec = timeline.clipSeconds(t, origin: clipStart)
         return OverlayState(wallTime: timeline.wallTime(t),
                             sei: telemetry.frame(at: clipSec),
@@ -215,8 +216,9 @@ enum Exporter {
                                   space: colorSpace,
                                   bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
                                       | CGBitmapInfo.byteOrder32Little.rawValue) {
-                let frameImage = feed.plateAt == nil ? nil : image(from: cg)
-                let state = feed.state(at: t, timeline: comp.timeline, frame: frameImage)
+                // 오버레이를 그리기 전의 원본 화면 (번호판 '실시간' 칸이 쓴다)
+                let frame = feed.plateAt == nil ? nil : CIImage(cvPixelBuffer: buffer)
+                let state = feed.state(at: t, timeline: comp.timeline, frame: frame)
                 Overlay.render(state, size: CGSize(width: cg.width, height: cg.height), in: cg)
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
@@ -270,7 +272,7 @@ enum Exporter {
         }
         cg.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
         if let feed {
-            let state = feed.state(at: t, timeline: comp.timeline, frame: image(from: cg))
+            let state = feed.state(at: t, timeline: comp.timeline, frame: CIImage(cgImage: source))
             Overlay.render(state, size: CGSize(width: width, height: height), in: cg)
         }
         guard let out = cg.makeImage() else { throw ExportError.failed("그림을 만들 수 없습니다.") }
@@ -310,12 +312,6 @@ enum Exporter {
             ]
         }
         return props
-    }
-
-    /// 그리던 문맥의 지금 모습을 그림으로. 번호판 실시간 확대에 쓴다.
-    static func image(from cg: CGContext) -> NSImage? {
-        guard let image = cg.makeImage() else { return nil }
-        return NSImage(cgImage: image, size: CGSize(width: cg.width, height: cg.height))
     }
 }
 

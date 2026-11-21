@@ -1,0 +1,539 @@
+// 플레이어 한 대의 상태. 웹 버전 app.js 의 S 객체에 해당한다.
+
+import AVFoundation
+import AppKit
+import CoreImage
+import SwiftUI
+
+@MainActor
+final class PlayerModel: ObservableObject {
+    let clip: Clip
+    private unowned let app: AppModel
+
+    let player = AVPlayer()
+    @Published private(set) var camera: Camera
+    @Published private(set) var comp: Composition?
+    @Published private(set) var loadError: String?
+    @Published private(set) var isLoading = true
+
+    /// 합성 시간(초) 기준 재생 위치
+    @Published var position: Double = 0
+    @Published var rangeA: Double = 0
+    @Published var rangeB: Double = 0
+    @Published private(set) var eventTime: Double?
+    @Published private(set) var isPlaying = false
+
+    @Published private(set) var telemetry = Telemetry()
+    @Published private(set) var map: MapBackdrop?
+    @Published private(set) var addressTrack: [AddressStamp] = []
+    @Published private(set) var addressState: AddressState = .idle
+
+    @Published var options = OverlayOptions.load() {
+        didSet {
+            options.save()
+            if options.map != oldValue.map || options.location != oldValue.location { refreshContext() }
+        }
+    }
+    @Published var mode: ExportMode = .overlay
+    /// 영상에 입히는 위반 내용
+    @Published var note = ""
+
+    // 앞차 번호판
+    @Published private(set) var plate: PlateResult?
+    @Published var plateText = "" { didSet { plate?.text = plateText } }
+    @Published private(set) var plateNote = ""
+    @Published var selectingPlate = false
+    @Published private(set) var plateProgress: Double?
+    private var plateTask: Task<Void, Never>?
+    private var videoOutput: AVPlayerItemVideoOutput?
+
+    @Published private(set) var exportProgress: Double?
+    @Published private(set) var status: Status?
+    var isExporting: Bool { exportProgress != nil }
+
+    struct Status: Equatable {
+        enum Kind { case normal, warning, error }
+        var text: String
+        var kind: Kind = .normal
+    }
+
+    private var timeObserver: Any?
+    private var rateObserver: NSKeyValueObservation?
+    private var contextTask: Task<Void, Never>?
+    private var exportTask: Task<Void, Never>?
+
+    init(clip: Clip, app: AppModel) {
+        self.clip = clip
+        self.app = app
+        self.camera = clip.cameras.first ?? .front
+        player.actionAtItemEnd = .pause
+        player.volume = 0
+    }
+
+    // MARK: 열고 닫기
+
+    func start() async {
+        await load(camera: camera, keepingTime: false)
+        guard comp != nil else { return }
+        // 텔레메트리는 클립 전체를 한 번에 읽는다 — 1분 파일 하나가 50 ms 안쪽이라 나눌 이유가 없다
+        let tele = await TelemetryStore.shared.telemetry(for: clip, from: 0, to: .greatestFiniteMagnitude)
+        telemetry = tele
+        refreshContext()
+    }
+
+    func close() {
+        contextTask?.cancel()
+        exportTask?.cancel()
+        plateTask?.cancel()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        rateObserver = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    // MARK: 카메라
+
+    func select(camera: Camera) {
+        guard camera != self.camera, clip.cameras.contains(camera) else { return }
+        Task { await load(camera: camera, keepingTime: true) }
+    }
+
+    private func load(camera: Camera, keepingTime: Bool) async {
+        // 카메라마다 파일 길이가 달라서 합성 시간이 아니라 실제 시각으로 자리를 옮긴다
+        let keep = keepingTime ? comp.map {
+            (at: $0.timeline.wallTime(position),
+             a: $0.timeline.wallTime(rangeA),
+             b: $0.timeline.wallTime(rangeB))
+        } : nil
+
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+
+        let built: Composition
+        do {
+            built = try await Media.compose(clip: clip, camera: camera)
+        } catch {
+            loadError = (error as? LocalizedError)?.errorDescription ?? "영상을 열 수 없습니다."
+            comp = nil
+            return
+        }
+        self.camera = camera
+        comp = built
+
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        let item = AVPlayerItem(asset: built.asset)
+        // 번호판 '실시간' 칸이 지금 화면의 화소를 가져다 쓴다
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        ])
+        item.add(output)
+        videoOutput = output
+        player.replaceCurrentItem(with: item)
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
+            MainActor.assumeIsolated { self?.position = max(0, t.seconds) }
+        }
+        rateObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] p, _ in
+            let playing = p.timeControlStatus == .playing
+            Task { @MainActor in self?.isPlaying = playing }
+        }
+
+        let tl = built.timeline
+        // 이벤트 시각이 이 클립 안(앞뒤 2분까지 봐준다)이면 표시한다
+        if let ev = clip.event?.timestamp,
+           ev >= tl.starts[0].addingTimeInterval(-120),
+           ev <= tl.wallTime(tl.duration).addingTimeInterval(120) {
+            eventTime = tl.time(at: ev)
+        } else {
+            eventTime = nil
+        }
+
+        var at = 0.0
+        if let keep {
+            let a = tl.time(at: keep.a), b = tl.time(at: keep.b)
+            if a < b { rangeA = a; rangeB = b } else { rangeA = 0; rangeB = tl.duration }
+            at = tl.time(at: keep.at)
+        } else if let ev = eventTime {
+            rangeA = max(0, ev - 30)
+            rangeB = min(tl.duration, ev + 10)
+            at = max(0, ev - 10)
+        } else {
+            rangeA = 0
+            rangeB = tl.duration
+        }
+        await seek(to: at)
+        refreshContext()
+    }
+
+    // MARK: 재생 조종
+
+    func togglePlay() {
+        guard let comp else { return }
+        if isPlaying {
+            player.pause()
+        } else {
+            if position >= comp.timeline.duration - 0.1 {
+                Task { await seek(to: 0); player.play() }
+            } else {
+                player.play()
+            }
+        }
+    }
+
+    func pause() { player.pause() }
+
+    func seek(to t: Double) async {
+        guard let comp else { return }
+        let clamped = min(max(t, 0), max(0, comp.timeline.duration - 0.02))
+        position = clamped
+        await player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600),
+                          toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// 프레임 단위로 넘긴다. 멈춰 있을 때만 정확하다.
+    func step(_ frames: Int) {
+        guard let comp else { return }
+        player.pause()
+        Task { await seek(to: position + Double(frames) * comp.frameStep) }
+    }
+
+    func skip(_ seconds: Double) {
+        Task { await seek(to: position + seconds) }
+    }
+
+    func goToEvent() {
+        guard let ev = eventTime else { return }
+        Task { await seek(to: ev) }
+    }
+
+    // MARK: 구간
+
+    func markStart() {
+        guard position < rangeB else { return }
+        rangeA = position
+        refreshContext()
+    }
+
+    func markEnd() {
+        guard position > rangeA else { return }
+        rangeB = position
+        refreshContext()
+    }
+
+    func rangeAround(_ seconds: Double) {
+        guard let comp else { return }
+        let a = max(0, position - seconds), b = min(comp.timeline.duration, position + seconds)
+        guard b > a else { return }
+        rangeA = a; rangeB = b
+        refreshContext()
+    }
+
+    func eventRange() {
+        guard let comp, let ev = eventTime else { return }
+        rangeA = max(0, ev - 30)
+        rangeB = min(comp.timeline.duration, ev + 10)
+        refreshContext()
+    }
+
+    var rangeLength: Double { max(0, rangeB - rangeA) }
+
+    var plan: ExportPlan {
+        guard let comp else { return ExportPlan(bitrate: nil, estimatedBytes: 0, warning: nil) }
+        return exportPlan(mode, durationSec: rangeLength,
+                          sourceBytes: mode == .original ? comp.sourceBytes(rangeA, rangeB) : 0)
+    }
+
+    // MARK: 지도·주소
+
+    /// 구간이 바뀔 때마다 지도와 주소를 다시 맞춘다. 잇따라 바뀌면 마지막 것만 한다.
+    private func refreshContext() {
+        contextTask?.cancel()
+        guard let comp, !telemetry.isEmpty else { return }
+        let clipA = comp.timeline.clipSeconds(rangeA, origin: clip.start)
+        let clipB = comp.timeline.clipSeconds(rangeB, origin: clip.start)
+        let here = comp.timeline.clipSeconds(position, origin: clip.start)
+        let wantMap = options.map
+        let wantAddress = options.location
+        let street = clip.event?.street
+
+        if !wantMap { map = nil }
+        if !wantAddress { addressTrack = []; addressState = .idle }
+        guard wantMap || wantAddress else { return }
+        if wantAddress, addressTrack.isEmpty { addressState = .loading }
+
+        contextTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+
+            if wantMap {
+                let route = telemetry.route(clipA, clipB)
+                let backdrop = await MapMaker.make(route: route)
+                guard !Task.isCancelled else { return }
+                self.map = backdrop
+            }
+            if wantAddress {
+                // 구간과 재생 머리를 함께 덮되, 너무 길면(긴 클립) 4분으로 끊는다
+                var lo = min(clipA, here) - 15, hi = max(clipB, here) + 15
+                if hi - lo > 240 { lo = clipA - 15; hi = clipB + 15 }
+                let samples = driveSamples(telemetry, lo, hi)
+                let track = await AddressFinder.shared.track(for: samples, street: street)
+                guard !Task.isCancelled else { return }
+                self.addressTrack = track ?? []
+                self.addressState = track == nil ? .failed : .ready
+            }
+        }
+    }
+
+    // MARK: 오버레이
+
+    /// 지금 화면에 겹쳐 보여 줄 것. 내보내기도 같은 내용을 쓴다.
+    var overlayState: OverlayState {
+        guard let comp else { return OverlayState(options: options) }
+        let clipSec = comp.timeline.clipSeconds(position, origin: clip.start)
+        return OverlayState(wallTime: comp.timeline.wallTime(position),
+                            sei: telemetry.frame(at: clipSec),
+                            options: options,
+                            map: map,
+                            address: options.location ? place(in: addressTrack, at: clipSec)?.short : nil,
+                            note: note,
+                            plate: plateOverlay(at: position, frame: currentFrame()))
+    }
+
+    /// 지금 화면의 화소. 번호판 확대에만 쓰고, 그릴 때마다 복사하지 않는다.
+    private func currentFrame() -> CIImage? {
+        guard plate != nil, options.plate, let videoOutput, let item = player.currentItem else { return nil }
+        guard let buffer = videoOutput.copyPixelBuffer(forItemTime: item.currentTime(),
+                                                       itemTimeForDisplay: nil) else { return nil }
+        return CIImage(cvPixelBuffer: buffer)
+    }
+
+    /// 고른 차에 대해 오버레이가 보여 줄 것. 표시는 고를 때 쓰던 카메라에서만 나온다.
+    private func plateOverlay(at t: Double, frame: CIImage?) -> PlateOverlay? {
+        guard options.plate, let plate else { return nil }
+        let box = plate.camera == camera ? PlateReader.box(in: plate.track, at: t) : nil
+        return PlateOverlay(text: plate.text,
+                            crop: plate.crop,
+                            live: box.flatMap { b in frame.flatMap { PlateReader.liveView($0, box: b) } },
+                            box: box)
+    }
+
+    /// 신고 정보에 들어가는 지금 값들
+    var report: (time: String, place: String, coordinate: String) {
+        guard let comp else { return ("—", "—", "—") }
+        let clipSec = comp.timeline.clipSeconds(position, origin: clip.start)
+        let sei = telemetry.frame(at: clipSec)
+        let coordinate = sei.hasLocation ? coordText(sei!.latitude, sei!.longitude) : "—"
+        let known = place(in: addressTrack, at: clipSec)?.full
+        let text: String
+        if !sei.hasLocation {
+            text = clip.event?.place ?? "—"
+        } else if !options.location {
+            text = "위치 표시가 꺼져 있습니다"
+        } else {
+            text = known ?? (addressState == .failed ? "가져오지 못함" : "주소 찾는 중…")
+        }
+        return (stamp(comp.timeline.wallTime(position)), text, coordinate)
+    }
+
+    // MARK: 저장
+
+    private func feed(for range: (a: Double, b: Double)) -> OverlayFeed {
+        let plate = self.plate
+        let camera = self.camera
+        let options = self.options
+        return OverlayFeed(
+            clipStart: clip.start, telemetry: telemetry, options: options,
+            map: map, addressTrack: addressTrack, note: note,
+            plateAt: plate == nil || !options.plate ? nil : { t, frame in
+                guard let plate else { return nil }
+                let box = plate.camera == camera ? PlateReader.box(in: plate.track, at: t) : nil
+                return PlateOverlay(text: plate.text, crop: plate.crop,
+                                    live: box.flatMap { b in frame.flatMap { PlateReader.liveView($0, box: b) } },
+                                    box: box)
+            })
+    }
+
+    private func meta(at t: Double) -> ExportMeta {
+        guard let comp else { return ExportMeta(date: Date()) }
+        let fix = telemetry.fix(after: comp.timeline.clipSeconds(t, origin: clip.start))
+        return ExportMeta(date: comp.timeline.wallTime(t),
+                          latitude: fix?.latitude ?? clip.event?.latitude,
+                          longitude: fix?.longitude ?? clip.event?.longitude)
+    }
+
+    /// 저장 위치. 환경설정에 폴더를 정해 뒀으면 묻지 않는다.
+    private func destination(_ name: String, type: UTType) -> URL? {
+        if let folder = app.saveFolder {
+            return unique(folder.appendingPathComponent(name))
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.allowedContentTypes = [type]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url
+    }
+
+    private func unique(_ url: URL) -> URL {
+        var candidate = url
+        var n = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let base = url.deletingPathExtension().lastPathComponent
+            candidate = url.deletingLastPathComponent()
+                .appendingPathComponent("\(base) \(n)")
+                .appendingPathExtension(url.pathExtension)
+            n += 1
+        }
+        return candidate
+    }
+
+    func saveVideo() {
+        guard let comp, !isExporting else { return }
+        player.pause()
+        let range = (a: rangeA, b: rangeB)
+        guard range.b > range.a else {
+            status = Status(text: "구간이 비어 있습니다.", kind: .error)
+            return
+        }
+        let name = "dashcam_\(fileStamp(comp.timeline.wallTime(range.a)))"
+            + (mode == .original ? "" : "_overlay") + ".mp4"
+        guard let url = destination(name, type: .mpeg4Movie) else { return }
+
+        let mode = self.mode
+        let feed = feed(for: range)
+        let meta = meta(at: range.a)
+        let bitrate = plan.bitrate ?? maxBitrate
+
+        exportProgress = 0
+        status = Status(text: "준비 중…", kind: .normal)
+        exportTask = Task { [weak self] in
+            do {
+                let tick: @Sendable (Double) -> Void = { p in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.exportProgress = p
+                        self.status = Status(text: "저장하는 중… \(Int(p * 100))%")
+                    }
+                }
+                if mode == .original {
+                    try await Exporter.exportOriginal(comp, from: range.a, to: range.b,
+                                                      meta: meta, to: url, onProgress: tick)
+                } else {
+                    try await Exporter.exportOverlay(comp, from: range.a, to: range.b, feed: feed,
+                                                     bitrate: bitrate, meta: meta, to: url, onProgress: tick)
+                }
+                try Task.checkCancellation()
+                guard let self else { return }
+                let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let over = bytes > reportCapBytes
+                self.status = Status(
+                    text: "저장됨 — \(url.lastPathComponent) (\(String(format: "%.1f", Double(bytes) / 1e6)) MB)"
+                        + (over ? " · 130 MB를 넘습니다. 구간을 줄이세요." : ""),
+                    kind: over ? .warning : .normal)
+                self.saved = url
+            } catch is CancellationError {
+                try? FileManager.default.removeItem(at: url)
+                self?.status = nil
+            } catch {
+                self?.status = Status(text: "저장하지 못했습니다: \(error.localizedDescription)", kind: .error)
+            }
+            self?.exportProgress = nil
+            self?.exportTask = nil
+        }
+    }
+
+    func saveStill() {
+        guard let comp, !isExporting else { return }
+        player.pause()
+        let at = position
+        let name = "dashcam_\(fileStamp(comp.timeline.wallTime(at))).jpg"
+        guard let url = destination(name, type: .jpeg) else { return }
+        let feed = mode == .original ? nil : feed(for: (rangeA, rangeB))
+        let meta = meta(at: at)
+
+        Task { [weak self] in
+            do {
+                try await Exporter.still(comp, at: at, feed: feed, meta: meta, to: url)
+                self?.status = Status(text: "정지 화면 저장됨 — \(url.lastPathComponent)")
+                self?.saved = url
+            } catch {
+                self?.status = Status(text: "저장하지 못했습니다: \(error.localizedDescription)", kind: .error)
+            }
+        }
+    }
+
+    func cancelExport() {
+        exportTask?.cancel()
+    }
+
+    /// 마지막으로 저장한 파일. Finder 에서 보기 단추가 쓴다.
+    @Published private(set) var saved: URL?
+
+    func revealSaved() {
+        guard let saved else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([saved])
+    }
+
+    // MARK: 앞차 번호판
+
+    /// 차를 끌어서 고르는 모드를 켜고 끈다.
+    func togglePlateSelection() {
+        if plateTask != nil { plateTask?.cancel(); return }
+        player.pause()
+        selectingPlate.toggle()
+        plateNote = selectingPlate ? "영상에서 차를 끌어서 선택하세요." : ""
+    }
+
+    /// region: 지금 위치에서 차를 감싼 네모 (화면 비율).
+    func readPlate(region: CGRect) {
+        guard let comp else { return }
+        selectingPlate = false
+        plateTask?.cancel()
+        player.pause()
+        let at = position
+        let camera = self.camera
+        plateProgress = 0
+        plateNote = "번호판 읽는 중…"
+
+        plateTask = Task { [weak self] in
+            do {
+                let result = try await PlateReader.read(comp, at: at, region: region, camera: camera) { p in
+                    Task { @MainActor in
+                        self?.plateProgress = p
+                        self?.plateNote = "번호판 읽는 중… \(Int(p * 100))%"
+                    }
+                }
+                try Task.checkCancellation()
+                guard let self else { return }
+                self.plate = result
+                self.plateText = result.text
+                self.options.plate = true
+                self.plateNote = result.text.isEmpty
+                    ? "번호를 읽지 못했습니다. 확대 화면을 보고 직접 입력하세요." : ""
+            } catch is CancellationError {
+                self?.plateNote = ""
+            } catch {
+                self?.plateNote = error.localizedDescription
+            }
+            self?.plateProgress = nil
+            self?.plateTask = nil
+        }
+    }
+
+    func clearPlate() {
+        plateTask?.cancel()
+        plate = nil
+        plateText = ""
+        plateNote = ""
+        selectingPlate = false
+    }
+
+    /// 지금 보고 있는 1분 파일을 Finder 에서 보여 준다.
+    func revealSource() {
+        guard let comp else { return }
+        let seg = comp.segments.last { $0.offset <= position } ?? comp.segments[0]
+        NSWorkspace.shared.activateFileViewerSelecting([seg.record.url])
+    }
+}

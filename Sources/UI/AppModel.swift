@@ -1,0 +1,149 @@
+// 앱 전체 상태: 고른 폴더, 클립 목록, 지금 열려 있는 플레이어.
+
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var library = Library()
+    /// 폴더를 읽고 알려 줄 말 (암호화 클립, 시각을 추정한 영상 등)
+    @Published var notes: [String] = []
+    @Published var isScanning = false
+    @Published var selection: Clip.ID?
+    @Published var player: PlayerModel?
+    @Published var showsShortcuts = false
+
+    /// 정해 두면 저장할 때 묻지 않는다
+    @Published var saveFolder: URL? {
+        didSet { Defaults.saveFolder = saveFolder }
+    }
+    @Published private(set) var recentFolders: [URL] = Defaults.recentFolders
+
+    init() {
+        saveFolder = Defaults.saveFolder
+        if let last = recentFolders.first, FileManager.default.fileExists(atPath: last.path) {
+            Task { await open([last], remember: false) }
+        }
+    }
+
+    // MARK: 파일 고르기
+
+    func pickFolder() {
+        let panel = NSOpenPanel()
+        panel.message = "TeslaCam 폴더나 날짜 폴더를 고르세요."
+        panel.prompt = "열기"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = recentFolders.first
+        guard panel.runModal() == .OK else { return }
+        Task { await open(panel.urls) }
+    }
+
+    func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.message = "대시캠 영상을 고르세요."
+        panel.prompt = "열기"
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.mpeg4Movie, .quickTimeMovie, .json]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        Task { await open(panel.urls) }
+    }
+
+    func pickSaveFolder() {
+        let panel = NSOpenPanel()
+        panel.message = "저장할 폴더를 고르세요."
+        panel.prompt = "고르기"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        guard panel.runModal() == .OK, let url = panel.urls.first else { return }
+        saveFolder = url
+    }
+
+    // MARK: 폴더 읽기
+
+    func open(_ urls: [URL], remember: Bool = true) async {
+        guard !urls.isEmpty else { return }
+        isScanning = true
+        notes = []
+        defer { isScanning = false }
+
+        let scan = await Task.detached(priority: .userInitiated) { FolderScan.scan(urls) }.value
+
+        // 테슬라 이름을 잃은 영상은 안에 적힌 촬영 시각으로 이름을 되돌려 준다
+        var files: [FileRecord] = []
+        var guessed = 0, skipped = 0
+        for rec in scan.files {
+            if parseName(rec.name) != nil {
+                files.append(rec)
+            } else if let adopted = await Media.adopt(rec) {
+                files.append(adopted)
+                guessed += 1
+            } else {
+                skipped += 1
+            }
+        }
+
+        library = buildClips(files: files, events: scan.events)
+        var notes: [String] = []
+        if library.encryptedFound { notes.append("암호화된 클립은 열 수 없습니다. 차량에서 대시캠 암호화를 끄세요.") }
+        if guessed > 0 { notes.append("촬영 시각을 추정한 영상 \(guessed)개 — 시각을 확인하세요.") }
+        if skipped > 0 { notes.append("열 수 없는 영상 \(skipped)개는 건너뛰었습니다.") }
+        if library.clips.isEmpty { notes.append("대시캠 영상을 찾지 못했습니다.") }
+        self.notes = notes
+
+        if remember { addRecents(urls) }
+        await select(library.clips.first?.id)
+    }
+
+    private func addRecents(_ urls: [URL]) {
+        var folders = urls.map { url -> URL in
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            return isDir.boolValue ? url : url.deletingLastPathComponent()
+        }
+        folders += recentFolders
+        var seen = Set<String>()
+        recentFolders = folders.filter { seen.insert($0.path).inserted }.prefix(8).map { $0 }
+        Defaults.recentFolders = recentFolders
+        NSDocumentController.shared.noteNewRecentDocumentURL(urls[0])
+    }
+
+    func clearRecents() {
+        recentFolders = []
+        Defaults.recentFolders = []
+    }
+
+    // MARK: 클립 고르기
+
+    func select(_ id: Clip.ID?) async {
+        selection = id
+        player?.close()
+        guard let id, let clip = library.clips.first(where: { $0.id == id }) else {
+            player = nil
+            return
+        }
+        let model = PlayerModel(clip: clip, app: self)
+        player = model
+        await model.start()
+    }
+}
+
+// MARK: - 저장해 두는 설정
+
+enum Defaults {
+    private static let recentKey = "dashcam.recentFolders"
+    private static let saveKey = "dashcam.saveFolder"
+
+    static var recentFolders: [URL] {
+        get { (UserDefaults.standard.array(forKey: recentKey) as? [String] ?? []).map { URL(fileURLWithPath: $0) } }
+        set { UserDefaults.standard.set(newValue.map(\.path), forKey: recentKey) }
+    }
+
+    static var saveFolder: URL? {
+        get { (UserDefaults.standard.string(forKey: saveKey)).map { URL(fileURLWithPath: $0) } }
+        set { UserDefaults.standard.set(newValue?.path, forKey: saveKey) }
+    }
+}

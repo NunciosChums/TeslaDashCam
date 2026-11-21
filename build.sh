@@ -19,7 +19,7 @@ MIN_MACOS="14.0"
 BUILD_DIR="build"
 APP="$BUILD_DIR/$APP_NAME.app"
 
-MODE_FLAGS=(-O -whole-module-optimization)
+MODE_FLAGS=(-O)
 UNIVERSAL=0
 RUN=0
 
@@ -98,7 +98,10 @@ if [ ! -f "$ICON" ] || [ Tools/MakeIcon.swift -nt "$ICON" ]; then
     echo "▸ 아이콘 생성"
     SET="$BUILD_DIR/AppIcon.iconset"
     rm -rf "$SET"; mkdir -p "$SET"
-    swift Tools/MakeIcon.swift "$SET" >/dev/null && iconutil -c icns "$SET" -o "$ICON" || true
+    # 인터프리터(`swift file.swift`)로 돌리면 AppKit 때문에 한참 걸린다. 한 번 컴파일해 쓴다.
+    swiftc -O -sdk "$SDK" -o "$BUILD_DIR/makeicon" Tools/MakeIcon.swift \
+      && "$BUILD_DIR/makeicon" "$SET" >/dev/null \
+      && iconutil -c icns "$SET" -o "$ICON" || true
     rm -rf "$SET"
   fi
 fi

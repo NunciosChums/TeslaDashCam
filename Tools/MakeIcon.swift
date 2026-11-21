@@ -51,15 +51,16 @@ func draw(_ side: CGFloat) -> NSBitmapImageRep {
 
     // 가운데 황색 차선 (멀어질수록 짧고 가늘게)
     NSColor(srgbRed: 1, green: 0.84, blue: 0.04, alpha: 1).setFill()
-    var y = box.minY + box.height * 0.02
-    var step = box.height * 0.135
-    while y < horizon - box.height * 0.02 {
-        let k = (horizon - y) / (horizon - box.minY)        // 1 = 가까움, 0 = 지평선
-        let w = 34 * s * k, h = min(step * 0.55, horizon - y)
+    // 멀어질수록 짧고 가늘고 촘촘하게. 칸 수를 정해 두고 지평선까지 고르게 나눈다.
+    let dashes = 7
+    let run = horizon - box.minY
+    for i in 0..<dashes {
+        let k = pow(1 - Double(i) / Double(dashes), 1.6)    // 1 = 가까움, 0 = 지평선
+        let y = box.minY + run * (1 - k)
+        let w = 34 * s * max(0.25, k)
+        let h = run * 0.085 * max(0.22, k)
         NSBezierPath(roundedRect: CGRect(x: box.midX - w / 2, y: y, width: w, height: h),
                      xRadius: w / 2, yRadius: w / 2).fill()
-        y += step
-        step *= 0.72
     }
 
     // 아래쪽 시각 표시 막대 — 이 앱이 하는 일(영상에 시각을 입히는 것)의 표식
