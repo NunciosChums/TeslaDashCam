@@ -19,24 +19,19 @@ enum AddressState: Sendable, Equatable {
     case idle, loading, ready, failed
 }
 
-/// 한 지점의 주소. 영상에는 짧은 쪽을, 신고 정보에는 지번까지 붙은 쪽을 쓴다.
-struct Place: Sendable, Equatable {
-    var short: String
-    var full: String
-}
-
 actor AddressFinder {
     static let shared = AddressFinder()
 
     /// 좌표를 약 110 m 격자로 묶어 담아 둔다. 같은 길을 다시 지나가면 조회하지 않는다.
     private var cache: [String: Mark?] = [:]
 
-    /// 지오코더에서 뽑아 둔 행정 구역. 도로명과 합쳐 주소를 만든다.
+    /// 지오코더에서 뽑아 둔 주소 조각들.
     private struct Mark: Sendable {
-        var admin: String?
-        var locality: String?
-        var subLocality: String?
-        var lot: String?
+        var admin: String?          // 경상남도
+        var locality: String?       // 거제시
+        var subLocality: String?    // 일운면
+        var road: String?           // 거제대로 (도심에서는 동 이름이 온다)
+        var lot: String?            // 260-9
     }
 
     /// 한 번에 조회할 지점 수 상한. 지오코더는 많이 부르면 막으므로 넉넉히 끊는다.
@@ -63,7 +58,7 @@ actor AddressFinder {
             probes = probes.enumerated().filter { $0.offset % 2 == 0 || $0.offset == probes.count - 1 }.map(\.element)
         }
 
-        var found: [(sample: DriveSample, place: Place)] = []
+        var found: [(sample: DriveSample, address: String)] = []
         var any = false
         for p in probes {
             let k = key(p.latitude, p.longitude)
@@ -77,32 +72,35 @@ actor AddressFinder {
                 cache[k] = looked
                 mark = looked
             }
-            if let mark, let place = compose(mark, street: street) { found.append((p, place)) }
+            if let mark, let address = compose(mark, street: street) { found.append((p, address)) }
         }
         guard any else { return nil }
         guard !found.isEmpty else { return [] }
 
         // 표본마다 가장 가까운 조회 지점의 주소를 쓰고, 바뀌는 자리마다 한 칸 남긴다
         var out: [AddressStamp] = []
-        var shown: Place?
+        var shown: String?
         for s in samples {
             guard let near = found.min(by: { metres($0.sample, s) < metres($1.sample, s) }) else { continue }
-            if near.place != shown {
-                out.append(AddressStamp(time: s.time, place: near.place))
-                shown = near.place
+            if near.address != shown {
+                out.append(AddressStamp(time: s.time, address: near.address))
+                shown = near.address
             }
         }
         return out
     }
 
-    /// 지번까지 나오면 그게 가장 또렷한 장소라 영상에도 그대로 쓴다 ("경기도 구리시 교문동 260-9").
-    /// 지번이 없을 때만 차량이 적어 둔 도로명으로 갈음한다 ("경기도 구리시 경춘로").
-    private func compose(_ mark: Mark, street: String?) -> Place? {
+    /// 애플이 주는 모양이 두 가지다.
+    ///   도심: thoroughfare 가 동 이름, subThoroughfare 가 지번 → "경기도 구리시 교문동 260-9"
+    ///   시외: thoroughfare 가 도로명, 지번은 없음             → "경상남도 거제시 일운면 거제대로"
+    /// 겹치는 칸(동 이름이 subLocality 와 같은 경우)은 이어 붙일 때 걸러지므로 그냥 다 넣는다.
+    /// 둘 다 없는 곳에서만 차량이 event.json 에 적어 둔 도로명으로 갈음한다.
+    private func compose(_ mark: Mark, street: String?) -> String? {
         func join(_ parts: [String?]) -> String {
             var out: [String] = []
             for p in parts {
                 guard let p, !p.isEmpty else { continue }
-                // "서울특별시" 와 "서울" 처럼 한쪽이 다른 쪽에 들어 있으면 긴 쪽만 남긴다
+                // "서울특별시" 와 "서울", "교문동" 과 "교문동" 처럼 한쪽이 다른 쪽에 들어 있으면 긴 쪽만
                 if let i = out.firstIndex(where: { $0.contains(p) || p.contains($0) }) {
                     if p.count > out[i].count { out[i] = p }
                     continue
@@ -111,19 +109,14 @@ actor AddressFinder {
             }
             return out.joined(separator: " ")
         }
-        let road = (street?.isEmpty ?? true) ? nil : street
-        let area = join([mark.admin, mark.locality, mark.subLocality])
-        let lot = mark.lot.map { " " + $0 } ?? ""
-
-        let short = mark.lot != nil && !area.isEmpty
-            ? area + lot
-            : join([mark.admin, mark.locality, road ?? mark.subLocality])
-        let full = area.isEmpty ? (road ?? "") : area + lot
-        guard !short.isEmpty else { return nil }
-        return Place(short: short, full: full.isEmpty ? short : full)
+        let fallback = (street?.isEmpty ?? true) ? nil : street
+        let known = mark.road ?? (mark.lot == nil ? fallback : nil)
+        let address = join([mark.admin, mark.locality, mark.subLocality, known])
+            + (mark.lot.map { " " + $0 } ?? "")
+        return address.isEmpty ? nil : address
     }
 
-    /// 좌표 하나 → 행정 구역. 네트워크가 막히면 nil(다시 시도할 수 있게 담아 두지 않는다),
+    /// 좌표 하나 → 주소 조각들. 네트워크가 막히면 nil(다시 시도할 수 있게 담아 두지 않는다),
     /// 주소가 아예 없는 바다·산속이면 `.some(nil)` 로 담아 둔다.
     @available(macOS, deprecated: 26.0,
                message: "macOS 26 부터는 MapKit 의 MKReverseGeocodingRequest 로 같은 값을 얻을 수 있다")
@@ -134,7 +127,8 @@ actor AddressFinder {
                                                                       preferredLocale: Locale(identifier: "ko_KR"))
             guard let m = marks.first else { return .some(nil) }
             return .some(Mark(admin: m.administrativeArea, locality: m.locality,
-                              subLocality: m.subLocality, lot: m.subThoroughfare))
+                              subLocality: m.subLocality, road: m.thoroughfare,
+                              lot: m.subThoroughfare))
         } catch let error as NSError {
             // 그 좌표에 주소가 없을 뿐이면 다시 물어도 같다
             if error.domain == kCLErrorDomain, error.code == CLError.geocodeFoundNoResult.rawValue {

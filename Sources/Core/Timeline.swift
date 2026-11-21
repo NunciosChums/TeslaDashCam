@@ -116,15 +116,15 @@ func driveSamples(_ telemetry: Telemetry, _ a: Double, _ b: Double) -> [DriveSam
 /// 주소가 바뀌는 자리마다 한 칸.
 struct AddressStamp: Sendable {
     var time: Double
-    var place: Place
+    var address: String
 }
 
 /// t 이전의 가장 최근 주소. 첫 칸보다 앞이면 첫 칸을 쓴다.
-func place(in track: [AddressStamp], at t: Double) -> Place? {
+func address(in track: [AddressStamp], at t: Double) -> String? {
     guard let first = track.first else { return nil }
-    var a = first.place
+    var a = first.address
     for x in track {
-        if x.time <= t { a = x.place } else { break }
+        if x.time <= t { a = x.address } else { break }
     }
     return a
 }

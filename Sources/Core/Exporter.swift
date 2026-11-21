@@ -66,7 +66,7 @@ struct OverlayFeed {
                             sei: telemetry.frame(at: clipSec),
                             options: options,
                             map: map,
-                            address: options.location ? place(in: addressTrack, at: clipSec)?.short : nil,
+                            address: options.location ? address(in: addressTrack, at: clipSec) : nil,
                             note: note,
                             plate: plate)
     }

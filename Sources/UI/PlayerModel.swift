@@ -287,7 +287,7 @@ final class PlayerModel: ObservableObject {
                             sei: telemetry.frame(at: clipSec),
                             options: options,
                             map: map,
-                            address: options.location ? place(in: addressTrack, at: clipSec)?.short : nil,
+                            address: options.location ? address(in: addressTrack, at: clipSec) : nil,
                             note: note,
                             plate: plateOverlay)
     }
@@ -304,7 +304,7 @@ final class PlayerModel: ObservableObject {
         let clipSec = comp.timeline.clipSeconds(position, origin: clip.start)
         let sei = telemetry.frame(at: clipSec)
         let coordinate = sei.hasLocation ? coordText(sei!.latitude, sei!.longitude) : "—"
-        let known = place(in: addressTrack, at: clipSec)?.full
+        let known = address(in: addressTrack, at: clipSec)
         let text: String
         if !sei.hasLocation {
             text = clip.event?.place ?? "—"

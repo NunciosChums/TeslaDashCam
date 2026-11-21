@@ -9,8 +9,23 @@ import Foundation
 import MapKit
 
 let args = Array(CommandLine.arguments.dropFirst())
+// 좌표 하나만 주소로 바꿔 보기: ./check.sh --where 34.84231,128.70131
+if let i = args.firstIndex(of: "--where"), args.count > i + 1 {
+    let n = args[i + 1].split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+    guard n.count == 2 else { print("쓰임새: --where <위도>,<경도>"); exit(2) }
+    let sample = DriveSample(time: 0, latitude: n[0], longitude: n[1], heading: 0, speedMps: 0)
+    let street = args.count > i + 2 && !args[i + 2].hasPrefix("--") ? args[i + 2] : nil
+    switch await AddressFinder.shared.track(for: [sample], street: street) {
+    case .none: print("⚠︎ 조회 실패 (네트워크?)")
+    case .some(let track) where track.isEmpty: print("주소 없음")
+    case .some(let track): print(track[0].address)
+    }
+    exit(0)
+}
+
 guard let root = args.first else {
     print("쓰임새: probe <TeslaCam 폴더> [카메라]")
+    print("        probe --where <위도>,<경도> [차량이 적어 둔 도로명]")
     exit(2)
 }
 
@@ -134,7 +149,7 @@ let track = await AddressFinder.shared.track(for: samples, street: clip.event?.s
 print("  표본 \(samples.count)개, \(String(format: "%.1f", Date().timeIntervalSince(t1)))초 걸림")
 if let track {
     if track.isEmpty { print("  주소를 찾지 못함") }
-    for x in track.prefix(6) { print(String(format: "  · %6.1f초  %@   (신고용: %@)", x.time, x.place.short, x.place.full)) }
+    for x in track.prefix(6) { print(String(format: "  · %6.1f초  %@", x.time, x.address)) }
 } else {
     print("  ⚠︎ 조회 실패 (네트워크?) — 차량이 적어 둔 도로명: \(clip.event?.street ?? "없음")")
 }
