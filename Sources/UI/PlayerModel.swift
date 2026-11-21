@@ -2,7 +2,6 @@
 
 import AVFoundation
 import AppKit
-import CoreImage
 import SwiftUI
 
 @MainActor
@@ -45,7 +44,6 @@ final class PlayerModel: ObservableObject {
     @Published var selectingPlate = false
     @Published private(set) var plateProgress: Double?
     private var plateTask: Task<Void, Never>?
-    private var videoOutput: AVPlayerItemVideoOutput?
 
     @Published private(set) var exportProgress: Double?
     @Published private(set) var status: Status?
@@ -123,14 +121,7 @@ final class PlayerModel: ObservableObject {
         comp = built
 
         if let timeObserver { player.removeTimeObserver(timeObserver) }
-        let item = AVPlayerItem(asset: built.asset)
-        // 번호판 '실시간' 칸이 지금 화면의 화소를 가져다 쓴다
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        ])
-        item.add(output)
-        videoOutput = output
-        player.replaceCurrentItem(with: item)
+        player.replaceCurrentItem(with: AVPlayerItem(asset: built.asset))
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.position = max(0, t.seconds) }
@@ -298,25 +289,13 @@ final class PlayerModel: ObservableObject {
                             map: map,
                             address: options.location ? place(in: addressTrack, at: clipSec)?.short : nil,
                             note: note,
-                            plate: plateOverlay(at: position, frame: currentFrame()))
+                            plate: plateOverlay)
     }
 
-    /// 지금 화면의 화소. 번호판 확대에만 쓰고, 그릴 때마다 복사하지 않는다.
-    private func currentFrame() -> CIImage? {
-        guard plate != nil, options.plate, let videoOutput, let item = player.currentItem else { return nil }
-        guard let buffer = videoOutput.copyPixelBuffer(forItemTime: item.currentTime(),
-                                                       itemTimeForDisplay: nil) else { return nil }
-        return CIImage(cvPixelBuffer: buffer)
-    }
-
-    /// 고른 차에 대해 오버레이가 보여 줄 것. 표시는 고를 때 쓰던 카메라에서만 나온다.
-    private func plateOverlay(at t: Double, frame: CIImage?) -> PlateOverlay? {
+    /// 고른 차에 대해 오버레이가 보여 줄 것.
+    private var plateOverlay: PlateOverlay? {
         guard options.plate, let plate else { return nil }
-        let box = plate.camera == camera ? PlateReader.box(in: plate.track, at: t) : nil
-        return PlateOverlay(text: plate.text,
-                            crop: plate.crop,
-                            live: box.flatMap { b in frame.flatMap { PlateReader.liveView($0, box: b) } },
-                            box: box)
+        return PlateOverlay(text: plate.text, crop: plate.crop)
     }
 
     /// 신고 정보에 들어가는 지금 값들
@@ -340,19 +319,8 @@ final class PlayerModel: ObservableObject {
     // MARK: 저장
 
     private func feed(for range: (a: Double, b: Double)) -> OverlayFeed {
-        let plate = self.plate
-        let camera = self.camera
-        let options = self.options
-        return OverlayFeed(
-            clipStart: clip.start, telemetry: telemetry, options: options,
-            map: map, addressTrack: addressTrack, note: note,
-            plateAt: plate == nil || !options.plate ? nil : { t, frame in
-                guard let plate else { return nil }
-                let box = plate.camera == camera ? PlateReader.box(in: plate.track, at: t) : nil
-                return PlateOverlay(text: plate.text, crop: plate.crop,
-                                    live: box.flatMap { b in frame.flatMap { PlateReader.liveView($0, box: b) } },
-                                    box: box)
-            })
+        OverlayFeed(clipStart: clip.start, telemetry: telemetry, options: options,
+                    map: map, addressTrack: addressTrack, note: note, plate: plateOverlay)
     }
 
     private func meta(at t: Double) -> ExportMeta {
@@ -493,13 +461,12 @@ final class PlayerModel: ObservableObject {
         plateTask?.cancel()
         player.pause()
         let at = position
-        let camera = self.camera
         plateProgress = 0
         plateNote = "번호판 읽는 중…"
 
         plateTask = Task { [weak self] in
             do {
-                let result = try await PlateReader.read(comp, at: at, region: region, camera: camera) { p in
+                let result = try await PlateReader.read(comp, at: at, region: region) { p in
                     Task { @MainActor in
                         self?.plateProgress = p
                         self?.plateNote = "번호판 읽는 중… \(Int(p * 100))%"

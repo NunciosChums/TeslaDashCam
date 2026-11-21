@@ -137,7 +137,7 @@ if let track {
 // ---------- 9. 오버레이 한 장 그려 보기 ----------
 
 let feed = OverlayFeed(clipStart: clip.start, telemetry: tele, options: OverlayOptions(),
-                       map: map, addressTrack: track ?? [], note: "신호위반", plateAt: nil)
+                       map: map, addressTrack: track ?? [], note: "신호위반", plate: nil)
 let stillURL = outDir.appendingPathComponent("overlay.jpg")
 let fix = tele.fix(after: clipA)
 let meta = ExportMeta(date: comp.timeline.wallTime(center),
@@ -196,26 +196,18 @@ if let i = args.firstIndex(of: "--plate"), args.count > i + 1 {
     print("\n■ 번호판 — 구역 \(region), \(String(format: "%.1f", center))초")
     let t = Date()
     do {
-        let r = try await PlateReader.read(comp, at: center, region: region, camera: camera) { _ in }
+        let r = try await PlateReader.read(comp, at: center, region: region) { _ in }
         print("  읽은 번호: \(r.text.isEmpty ? "(못 읽음)" : r.text)\(r.uncertain ? "  (? 자리는 확실하지 않음)" : "")")
-        print("  추적 \(r.track.count)프레임, \(String(format: "%.1f", Date().timeIntervalSince(t)))초")
-        if let first = r.track.first {
-            print(String(format: "  첫 자리 x %.3f y %.3f w %.3f h %.3f", first.box.minX, first.box.minY, first.box.width, first.box.height))
-        }
+        print("  \(String(format: "%.1f", Date().timeIntervalSince(t)))초 걸림")
         if let crop = r.crop, let tiff = crop.tiffRepresentation,
            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
             let u = outDir.appendingPathComponent("plate.png")
             try png.write(to: u)
-            print("  확대 그림: \(u.path)")
+            print("  확대 그림: \(Int(crop.size.width))×\(Int(crop.size.height))  \(u.path)")
         }
         // 번호판을 입힌 정지 화면도 한 장
         var feed2 = feed
-        feed2.plateAt = { t, frame in
-            let box = PlateReader.box(in: r.track, at: t)
-            return PlateOverlay(text: r.text, crop: r.crop,
-                                live: box.flatMap { b in frame.flatMap { PlateReader.liveView($0, box: b) } },
-                                box: box)
-        }
+        feed2.plate = PlateOverlay(text: r.text, crop: r.crop)
         let u = outDir.appendingPathComponent("overlay-plate.jpg")
         try await Exporter.still(comp, at: center, feed: feed2, meta: meta, to: u)
         print("  번호판 넣은 화면: \(u.path)")

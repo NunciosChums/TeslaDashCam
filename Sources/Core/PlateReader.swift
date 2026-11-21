@@ -18,11 +18,8 @@ import Vision
 /// 읽어 낸 번호판.
 struct PlateResult {
     var text: String
-    /// 가장 또렷한 프레임을 키우고 다듬은 그림
+    /// 가장 또렷한 프레임에서 번호판 자리를 크게 키워 다듬은 그림
     var crop: NSImage?
-    /// 시간별 번호판 자리 (화면 비율, 왼쪽 위 기준)
-    var track: [(time: Double, box: CGRect)]
-    var camera: Camera
     /// 읽지 못해 '?' 로 남긴 자리가 있는지
     var uncertain: Bool = false
 }
@@ -85,7 +82,7 @@ enum PlateReader {
     }
 
     /// `region`(화면 비율) 안의 차를 `at` 전후로 훑어 번호를 읽는다.
-    static func read(_ comp: Composition, at: Double, region: CGRect, camera: Camera,
+    static func read(_ comp: Composition, at: Double, region: CGRect,
                      onProgress: @Sendable @escaping (Double) -> Void) async throws -> PlateResult {
         let from = max(0, at - span)
         let to = min(comp.timeline.duration, at + span)
@@ -130,8 +127,7 @@ enum PlateReader {
             // 글자는 못 읽었어도 확대 그림은 보여 준다 — 눈으로 보고 직접 치면 된다
             guard let crop = fallbackCrop else { throw PlateError.notFound }
             onProgress(1)
-            return PlateResult(text: "", crop: image(polish(crop)),
-                               track: [(time: at, box: region)], camera: camera)
+            return PlateResult(text: "", crop: image(polish(crop)))
         }
 
         let decided = decide(sightings.map { (text: $0.text, confidence: $0.confidence) })
@@ -143,8 +139,6 @@ enum PlateReader {
         onProgress(1)
         return PlateResult(text: decided.text,
                            crop: image(polish(sharpest.crop)),
-                           track: used.map { (time: $0.time, box: $0.box) }.sorted { $0.time < $1.time },
-                           camera: camera,
                            uncertain: decided.uncertain)
     }
 
@@ -325,41 +319,4 @@ enum PlateReader {
         return total / Double(max(1, (w - 2) * (h - 2)))
     }
 
-    // MARK: 화면에 보여 줄 것
-
-    /// 시각 t 의 번호판 자리. 표본 사이는 이어서 어림한다. 1.5초보다 멀면 nil.
-    static func box(in track: [(time: Double, box: CGRect)], at t: Double, maxGap: Double = 1.5) -> CGRect? {
-        guard !track.isEmpty else { return nil }
-        guard let i = track.firstIndex(where: { $0.time >= t }) else {
-            let last = track[track.count - 1]
-            return t - last.time <= maxGap ? last.box : nil
-        }
-        if i == 0 { return track[0].time - t <= maxGap ? track[0].box : nil }
-        let a = track[i - 1], b = track[i]
-        guard b.time - a.time <= maxGap else { return nil }
-        let k = (t - a.time) / max(0.0001, b.time - a.time)
-        func mix(_ p: Double, _ q: Double) -> Double { p + (q - p) * k }
-        return CGRect(x: mix(a.box.minX, b.box.minX), y: mix(a.box.minY, b.box.minY),
-                      width: mix(a.box.width, b.box.width), height: mix(a.box.height, b.box.height))
-    }
-
-    /// 지금 프레임에서 번호판 둘레를 떠서 크게 보여 준다 ("실시간" 칸).
-    static func liveView(_ source: CIImage, box: CGRect, targetWidth: Double = 480) -> NSImage? {
-        let extent = source.extent
-        guard extent.width > 0, extent.height > 0 else { return nil }
-        let w = extent.width, h = extent.height
-        // 번호판보다 가로 3배, 세로 2배쯤 넓게 떠야 차를 알아볼 수 있다
-        let left = (box.midX - box.width * 1.5) * w
-        let top = (box.midY - box.height) * h
-        var rect = CGRect(x: extent.minX + left,
-                          y: extent.minY + h - top - box.height * 2 * h,
-                          width: box.width * 3 * w, height: box.height * 2 * h)
-        rect = rect.intersection(extent).integral
-        guard rect.width >= 12, rect.height >= 8 else { return nil }
-
-        let scale = min(6, max(1, targetWidth / rect.width))
-        let image = source.cropped(to: rect).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let out = ciContext.createCGImage(image, from: image.extent) else { return nil }
-        return NSImage(cgImage: out, size: CGSize(width: out.width, height: out.height))
-    }
 }

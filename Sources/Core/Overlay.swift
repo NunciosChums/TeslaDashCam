@@ -102,15 +102,10 @@ struct OverlayOptions: Codable, Equatable, Sendable {
 
 // MARK: - 그릴 내용
 
-/// 고른 차에 대해 오버레이가 보여 줄 것.
+/// 고른 차에 대해 오버레이가 보여 줄 것: 번호와, 읽어 낸 자리를 크게 키운 그림.
 struct PlateOverlay {
     var text: String
-    /// 여러 프레임을 겹쳐 또렷하게 만든 확대 그림
     var crop: NSImage?
-    /// 지금 프레임에서 바로 떠 온 확대 그림
-    var live: NSImage?
-    /// 화면 비율로 나타낸 번호판 자리 (0…1)
-    var box: CGRect?
 }
 
 struct OverlayState {
@@ -275,28 +270,26 @@ enum Overlay {
 
     // MARK: 번호판
 
-    /// 오른쪽 위 패널(번호 + 보정한 확대 그림 + 지금 프레임의 확대 그림)과 차를 두른 모서리 표시.
+    /// 오른쪽 위 패널: 번호와, 읽어 낸 자리를 크게 키운 그림 한 장.
+    /// 영상 가운데(차가 있는 자리)에는 아무것도 그리지 않는다 — 화면을 가리지 않기 위해서다.
     private static func drawPlate(_ plate: PlateOverlay, width: Double, height: Double,
                                   frameScale: Double, scale: Double) {
         let s = frameScale * scale
         let pad = 24 * frameScale
         let inset = 8 * s
 
-        var crops: [(image: NSImage, name: String)] = []
-        if let c = plate.crop { crops.append((c, "확대 보정")) }
-        if let l = plate.live { crops.append((l, "실시간")) }
-
         let title = plate.text.isEmpty ? "번호 미입력" : plate.text
         let fontSize = max(16, 30 * s)
         let ta = attrs(fontSize, .white)
         let th = fontSize * 1.2
 
-        let w = (crops.count == 2 ? 396.0 : 280.0) * s
-        let slotW = crops.isEmpty ? 0 : (w - inset * Double(crops.count + 1)) / Double(crops.count)
-        let slotH = crops.isEmpty ? 0
-            : min(70 * s, slotW * crops[0].image.size.height / max(1, crops[0].image.size.width))
+        let w = 300.0 * s
+        let slotW = w - inset * 2
+        let slotH = plate.crop.map {
+            min(96 * s, slotW * $0.size.height / max(1, $0.size.width))
+        } ?? 0
         let x = width - pad - w
-        let h = inset + th + (crops.isEmpty ? 0 : 4 * s + slotH) + inset
+        let h = inset + th + (plate.crop == nil ? 0 : 4 * s + slotH) + inset
 
         let panel = NSBezierPath(roundedRect: CGRect(x: x, y: pad, width: w, height: h),
                                  xRadius: 8 * s, yRadius: 8 * s)
@@ -307,49 +300,15 @@ enum Overlay {
         panel.stroke()
 
         let tw = (title as NSString).size(withAttributes: ta).width
-        (title as NSString).draw(at: CGPoint(x: x + (w - tw) / 2, y: pad + inset + (th - fontSize * 1.2) / 2),
+        (title as NSString).draw(at: CGPoint(x: x + (w - tw) / 2, y: pad + inset),
                                  withAttributes: ta)
 
-        for (i, crop) in crops.enumerated() {
-            let sx = x + inset + (slotW + inset) * Double(i)
-            let sy = pad + inset + th + 4 * s
-            let size = crop.image.size
-            let k = min(slotW / size.width, slotH / size.height)
-            let iw = size.width * k, ih = size.height * k
-            crop.image.draw(in: CGRect(x: sx + (slotW - iw) / 2, y: sy + (slotH - ih) / 2, width: iw, height: ih))
-            if crops.count == 2 {
-                let na = attrs(max(8, 13 * s), .white, weight: .semibold)
-                let ns = (crop.name as NSString).size(withAttributes: na)
-                NSColor(white: 0, alpha: 0.6).setFill()
-                CGRect(x: sx, y: sy + slotH - ns.height - 2 * s,
-                       width: ns.width + 6 * s, height: ns.height + 2 * s).fill()
-                (crop.name as NSString).draw(at: CGPoint(x: sx + 3 * s, y: sy + slotH - ns.height - 2 * s),
-                                             withAttributes: na)
-            }
-        }
-
-        guard let box = plate.box else { return }
-        // 번호판 자리로 어림한 차 바깥선 (너비 ≈ 번호판 3.8배, 지붕 ≈ 1.7배 위, 바퀴 ≈ 1.5배 아래)
-        let pw = box.width * width
-        let cx = (box.minX + box.width / 2) * width
-        let cy = (box.minY + box.height / 2) * height
-        let l = max(2, cx - 1.9 * pw), r = min(width - 2, cx + 1.9 * pw)
-        let t = max(2, cy - 1.7 * pw), b = min(height - 2, cy + 1.5 * pw)
-        guard r - l >= 8 * frameScale else { return }
-        let arm = min(r - l, b - t) * 0.22
-
-        let brackets = NSBezierPath()
-        for (px, dx) in [(l, 1.0), (r, -1.0)] {
-            for (py, dy) in [(t, 1.0), (b, -1.0)] {
-                brackets.move(to: CGPoint(x: px + dx * arm, y: py))
-                brackets.line(to: CGPoint(x: px, y: py))
-                brackets.line(to: CGPoint(x: px, y: py + dy * arm))
-            }
-        }
-        brackets.lineWidth = max(2, 4 * frameScale)
-        brackets.lineCapStyle = .round
-        brackets.lineJoinStyle = .round
-        amber.setStroke()
-        brackets.stroke()
+        guard let crop = plate.crop else { return }
+        let size = crop.size
+        let k = min(slotW / size.width, slotH / size.height)
+        let iw = size.width * k, ih = size.height * k
+        crop.draw(in: CGRect(x: x + inset + (slotW - iw) / 2,
+                             y: pad + inset + th + 4 * s + (slotH - ih) / 2,
+                             width: iw, height: ih))
     }
 }

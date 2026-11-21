@@ -95,8 +95,8 @@ actor AddressFinder {
         return out
     }
 
-    /// "경기도 구리시 경춘로" (영상용) 와 "경기도 구리시 교문동 260-9" (신고용).
-    /// 도로명이 있으면 가장 좁은 행정 단위 자리를 도로명이 가져간다 — 영상 위에서 너무 길어지지 않게.
+    /// 지번까지 나오면 그게 가장 또렷한 장소라 영상에도 그대로 쓴다 ("경기도 구리시 교문동 260-9").
+    /// 지번이 없을 때만 차량이 적어 둔 도로명으로 갈음한다 ("경기도 구리시 경춘로").
     private func compose(_ mark: Mark, street: String?) -> Place? {
         func join(_ parts: [String?]) -> String {
             var out: [String] = []
@@ -112,8 +112,13 @@ actor AddressFinder {
             return out.joined(separator: " ")
         }
         let road = (street?.isEmpty ?? true) ? nil : street
-        let short = join([mark.admin, mark.locality, road ?? mark.subLocality])
-        let full = join([mark.admin, mark.locality, mark.subLocality]) + (mark.lot.map { " " + $0 } ?? "")
+        let area = join([mark.admin, mark.locality, mark.subLocality])
+        let lot = mark.lot.map { " " + $0 } ?? ""
+
+        let short = mark.lot != nil && !area.isEmpty
+            ? area + lot
+            : join([mark.admin, mark.locality, road ?? mark.subLocality])
+        let full = area.isEmpty ? (road ?? "") : area + lot
         guard !short.isEmpty else { return nil }
         return Place(short: short, full: full.isEmpty ? short : full)
     }
