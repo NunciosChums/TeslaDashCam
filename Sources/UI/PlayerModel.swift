@@ -2,6 +2,7 @@
 
 import AVFoundation
 import AppKit
+import MapKit
 import SwiftUI
 
 @MainActor
@@ -314,12 +315,50 @@ final class PlayerModel: ObservableObject {
         return PlateOverlay(text: plate.text, crop: plate.crop)
     }
 
+    /// 지금 재생 위치의 좌표. 신고 정보에 보여 주는 바로 그 값이다.
+    var currentCoordinate: Coordinate? {
+        guard let comp else { return nil }
+        let clipSec = comp.timeline.clipSeconds(position, origin: clip.start)
+        guard let f = telemetry.frame(at: clipSec), f.hasLocation else { return nil }
+        return Coordinate(latitude: f.latitude, longitude: f.longitude)
+    }
+
+    /// 좌표를 열어 볼 수 있는 지도들
+    enum MapTarget: String, CaseIterable, Identifiable {
+        case apple = "애플 지도"
+        case naver = "네이버 지도"
+        var id: String { rawValue }
+    }
+
+    var openableMaps: [MapTarget] { currentCoordinate == nil ? [] : MapTarget.allCases }
+
+    /// 애플 지도는 Maps 앱이 핀을 꽂아 열고, 네이버는 기본 브라우저가 연다.
+    func open(in target: MapTarget) {
+        guard let c = currentCoordinate else { return }
+        let coordinate = CLLocationCoordinate2D(latitude: c.latitude, longitude: c.longitude)
+        switch target {
+        case .apple:
+            let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+            item.name = currentAddress ?? "대시캠"
+            item.openInMaps(launchOptions: [
+                MKLaunchOptionsMapCenterKey: NSValue(mkCoordinate: coordinate),
+                MKLaunchOptionsMapSpanKey: NSValue(mkCoordinateSpan:
+                    MKCoordinateSpan(latitudeDelta: 0.004, longitudeDelta: 0.004)),
+            ])
+        case .naver:
+            // 네이버는 경도가 먼저다
+            let lat = String(format: "%.6f", c.latitude), lon = String(format: "%.6f", c.longitude)
+            guard let url = URL(string: "https://map.naver.com/p/?c=\(lon),\(lat),17,0,0,0,dh") else { return }
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     /// 신고 정보에 들어가는 지금 값들
     var report: (time: String, place: String, coordinate: String) {
         guard let comp else { return ("—", "—", "—") }
         let clipSec = comp.timeline.clipSeconds(position, origin: clip.start)
         let sei = telemetry.frame(at: clipSec)
-        let coordinate = sei.hasLocation ? coordText(sei!.latitude, sei!.longitude) : "—"
+        let coordinate = currentCoordinate.map { coordText($0.latitude, $0.longitude) } ?? "—"
         let text: String
         if let typed = typedAddress {
             text = typed                                   // 직접 적었으면 표시 여부와 상관없이 그대로

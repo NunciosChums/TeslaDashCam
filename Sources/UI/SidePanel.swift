@@ -266,7 +266,8 @@ struct SidePanel: View {
             VStack(spacing: 6) {
                 ReportRow(key: "발생 일시", value: report.time, mono: true)
                 ReportRow(key: "위치", value: report.place)
-                ReportRow(key: "좌표", value: report.coordinate, mono: true)
+                ReportRow(key: "좌표", value: report.coordinate, mono: true,
+                          openIn: model.openableMaps) { model.open(in: $0) }
             }
             .padding(10)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
@@ -303,6 +304,9 @@ private struct ReportRow: View {
     let key: String
     let value: String
     var mono = false
+    /// "열기…" 메뉴에 들어갈 지도들
+    var openIn: [PlayerModel.MapTarget] = []
+    var open: (PlayerModel.MapTarget) -> Void = { _ in }
     @Local private var copied = false
 
     private var copyable: Bool {
@@ -319,6 +323,16 @@ private struct ReportRow: View {
                 .font(mono ? .callout.monospacedDigit() : .callout)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if !openIn.isEmpty {
+                Menu("열기…") {
+                    ForEach(openIn) { target in
+                        Button(target.rawValue) { open(target) }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .controlSize(.mini)
+                .fixedSize()
+            }
             Button(copied ? "복사됨" : "복사") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(value, forType: .string)
