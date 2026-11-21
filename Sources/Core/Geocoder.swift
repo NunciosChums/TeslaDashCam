@@ -1,0 +1,151 @@
+// 영상에 입히는 주소.
+//
+// 웹 버전은 Overpass API 로 주행 구간의 도로 모양을 받아 와서 차의 방위까지 따져
+// 어느 도로 위인지 직접 맞췄다(약 120줄 + 외부 서버 의존). macOS 의 지오코더는 좌표를
+// 바로 한국 주소로 바꿔 주지만, 애플 지도는 한국에서 도로명이 아니라 지번을 돌려준다
+// ("경기도 구리시 교문동 260-9").
+//
+// 그래서 둘을 합친다. 행정 구역은 지오코더에서, 도로명은 차량이 event.json 에 적어 둔
+// street 에서 가져와 "경기도 구리시 경춘로" 를 만든다. 도로명은 차량 내비게이션이 적은
+// 값이라 외부 서버에 묻지 않아도 되고, 이벤트가 난 그 도로를 정확히 가리킨다.
+//
+// 위치 권한은 필요하지 않다 — 내 위치를 묻는 게 아니라 좌표를 주소로 바꾸는 것뿐이다.
+
+import CoreLocation
+import Foundation
+
+/// 주소 조회가 어디까지 왔는지. 화면에 "주소 찾는 중…" 을 띄울지 고를 때 쓴다.
+enum AddressState: Sendable, Equatable {
+    case idle, loading, ready, failed
+}
+
+/// 한 지점의 주소. 영상에는 짧은 쪽을, 신고 정보에는 지번까지 붙은 쪽을 쓴다.
+struct Place: Sendable, Equatable {
+    var short: String
+    var full: String
+}
+
+actor AddressFinder {
+    static let shared = AddressFinder()
+
+    /// 좌표를 약 110 m 격자로 묶어 담아 둔다. 같은 길을 다시 지나가면 조회하지 않는다.
+    private var cache: [String: Mark?] = [:]
+
+    /// 지오코더에서 뽑아 둔 행정 구역. 도로명과 합쳐 주소를 만든다.
+    private struct Mark: Sendable {
+        var admin: String?
+        var locality: String?
+        var subLocality: String?
+        var lot: String?
+    }
+
+    /// 한 번에 조회할 지점 수 상한. 지오코더는 많이 부르면 막으므로 넉넉히 끊는다.
+    private let maxProbes = 24
+    /// 조회 지점 간격(m)
+    private let probeSpacing = 120.0
+
+    private func key(_ lat: Double, _ lon: Double) -> String {
+        String(format: "%.3f,%.3f", lat, lon)
+    }
+
+    /// 주행 표본들 → 주소가 바뀔 때마다 한 칸인 목록. 한 곳도 못 얻으면 nil.
+    /// `street` 는 차량이 적어 둔 도로명 (event.json).
+    func track(for samples: [DriveSample], street: String?) async -> [AddressStamp]? {
+        guard !samples.isEmpty else { return [] }
+
+        // 약 120 m 마다 한 지점씩 뽑고, 너무 많으면 고르게 솎는다
+        var probes: [DriveSample] = []
+        for s in samples {
+            if let last = probes.last, metres(last, s) < probeSpacing { continue }
+            probes.append(s)
+        }
+        while probes.count > maxProbes {
+            probes = probes.enumerated().filter { $0.offset % 2 == 0 || $0.offset == probes.count - 1 }.map(\.element)
+        }
+
+        var found: [(sample: DriveSample, place: Place)] = []
+        var any = false
+        for p in probes {
+            let k = key(p.latitude, p.longitude)
+            var mark: Mark?
+            if let hit = cache[k] {
+                mark = hit
+                any = true
+            } else {
+                guard let looked = await lookup(p.latitude, p.longitude) else { continue }  // 막히면 그 지점만 건너뛴다
+                any = true
+                cache[k] = looked
+                mark = looked
+            }
+            if let mark, let place = compose(mark, street: street) { found.append((p, place)) }
+        }
+        guard any else { return nil }
+        guard !found.isEmpty else { return [] }
+
+        // 표본마다 가장 가까운 조회 지점의 주소를 쓰고, 바뀌는 자리마다 한 칸 남긴다
+        var out: [AddressStamp] = []
+        var shown: Place?
+        for s in samples {
+            guard let near = found.min(by: { metres($0.sample, s) < metres($1.sample, s) }) else { continue }
+            if near.place != shown {
+                out.append(AddressStamp(time: s.time, place: near.place))
+                shown = near.place
+            }
+        }
+        return out
+    }
+
+    /// "경기도 구리시 경춘로" (영상용) 와 "경기도 구리시 교문동 260-9" (신고용).
+    /// 도로명이 있으면 가장 좁은 행정 단위 자리를 도로명이 가져간다 — 영상 위에서 너무 길어지지 않게.
+    private func compose(_ mark: Mark, street: String?) -> Place? {
+        func join(_ parts: [String?]) -> String {
+            var out: [String] = []
+            for p in parts {
+                guard let p, !p.isEmpty else { continue }
+                // "서울특별시" 와 "서울" 처럼 한쪽이 다른 쪽에 들어 있으면 긴 쪽만 남긴다
+                if let i = out.firstIndex(where: { $0.contains(p) || p.contains($0) }) {
+                    if p.count > out[i].count { out[i] = p }
+                    continue
+                }
+                out.append(p)
+            }
+            return out.joined(separator: " ")
+        }
+        let road = (street?.isEmpty ?? true) ? nil : street
+        let short = join([mark.admin, mark.locality, road ?? mark.subLocality])
+        let full = join([mark.admin, mark.locality, mark.subLocality]) + (mark.lot.map { " " + $0 } ?? "")
+        guard !short.isEmpty else { return nil }
+        return Place(short: short, full: full.isEmpty ? short : full)
+    }
+
+    /// 좌표 하나 → 행정 구역. 네트워크가 막히면 nil(다시 시도할 수 있게 담아 두지 않는다),
+    /// 주소가 아예 없는 바다·산속이면 `.some(nil)` 로 담아 둔다.
+    @available(macOS, deprecated: 26.0,
+               message: "macOS 26 부터는 MapKit 의 MKReverseGeocodingRequest 로 같은 값을 얻을 수 있다")
+    private func lookup(_ lat: Double, _ lon: Double) async -> Mark?? {
+        let location = CLLocation(latitude: lat, longitude: lon)
+        do {
+            let marks = try await CLGeocoder().reverseGeocodeLocation(location,
+                                                                      preferredLocale: Locale(identifier: "ko_KR"))
+            guard let m = marks.first else { return .some(nil) }
+            return .some(Mark(admin: m.administrativeArea, locality: m.locality,
+                              subLocality: m.subLocality, lot: m.subThoroughfare))
+        } catch let error as NSError {
+            // 그 좌표에 주소가 없을 뿐이면 다시 물어도 같다
+            if error.domain == kCLErrorDomain, error.code == CLError.geocodeFoundNoResult.rawValue {
+                return .some(nil)
+            }
+            return nil
+        }
+    }
+}
+
+private let earthRadius = 6_371_000.0
+private let rad = Double.pi / 180
+
+/// 두 점 사이 거리(m). 짧은 거리에서는 이 평면 근사가 충분하다.
+func metres(_ a: DriveSample, _ b: DriveSample) -> Double {
+    let x = (b.longitude - a.longitude) * rad * cos((a.latitude + b.latitude) / 2 * rad)
+    let y = (b.latitude - a.latitude) * rad
+    return (x * x + y * y).squareRoot() * earthRadius
+}

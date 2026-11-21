@@ -1,0 +1,190 @@
+// 코어 코드를 실제 TeslaCam 폴더에 대고 확인하는 작은 명령줄 도구.
+// UI 없이 돌기 때문에 이식이 맞았는지 빨리 가늠할 수 있다.
+//
+//   ./check.sh ~/Downloads/sample
+
+import AVFoundation
+import AppKit
+import Foundation
+
+let args = Array(CommandLine.arguments.dropFirst())
+guard let root = args.first else {
+    print("쓰임새: probe <TeslaCam 폴더> [카메라]")
+    exit(2)
+}
+
+// ---------- 1. 폴더 훑기 ----------
+
+let scan = FolderScan.scan([URL(fileURLWithPath: root)])
+let lib = buildClips(files: scan.files, events: scan.events)
+print("■ 폴더: \(root)")
+print("  영상 \(scan.files.count)개, event.json \(scan.events.count)개, 암호화 클립 \(lib.encryptedFound ? "있음" : "없음")")
+print("  클립 \(lib.clips.count)개")
+for c in lib.clips {
+    let ev = c.event?.timestamp.map { "이벤트 " + stamp($0) } ?? "이벤트 없음"
+    print("  · \(stamp(c.start))  \(c.kind.label)  \(c.segments.count)분  "
+          + "카메라 \(c.cameras.map(\.label).joined(separator: "/"))  \(ev)  \(c.event?.reasonLabel ?? "-")  \(c.event?.place ?? "-")")
+}
+guard let clip = lib.clips.first else { exit(1) }
+
+// ---------- 2. 합성 ----------
+
+let camera = args.count > 1 ? Camera(rawValue: args[1]) ?? .front : .front
+let comp = try await Media.compose(clip: clip, camera: camera)
+print("\n■ 합성 (\(camera.label))")
+print("  \(Int(comp.size.width))×\(Int(comp.size.height))  \(String(format: "%.2f", comp.frameRate)) fps  "
+      + "길이 \(String(format: "%.2f", comp.timeline.duration))초  칸 \(comp.segments.count)개")
+for s in comp.segments.prefix(3) {
+    print("  · \(stamp(s.start))  offset \(String(format: "%.3f", s.offset))  길이 \(String(format: "%.3f", s.duration))  \(s.record.name)")
+}
+if !comp.timeline.skipped.isEmpty { print("  건너뜀: \(comp.timeline.skipped.joined(separator: ", "))") }
+print("  처음 \(stamp(comp.timeline.wallTime(0)))  끝 \(stamp(comp.timeline.wallTime(comp.timeline.duration)))")
+
+// ---------- 3. 텔레메트리 (SEI) ----------
+
+let t0 = Date()
+let tele = await TelemetryStore.shared.telemetry(for: clip, from: 0, to: comp.timeline.duration + 1)
+let took = Date().timeIntervalSince(t0)
+print("\n■ 텔레메트리")
+print("  \(tele.frames.count)개 프레임, \(String(format: "%.2f", took))초 걸림")
+if tele.isEmpty {
+    print("  ⚠︎ SEI 를 하나도 읽지 못했습니다 — 파서를 확인해야 합니다")
+} else {
+    let located = tele.frames.filter(\.hasLocation).count
+    print("  좌표 있는 프레임 \(located)개 (\(located * 100 / max(1, tele.frames.count))%)")
+    for t in stride(from: 0.0, through: min(tele.times.last ?? 0, 240), by: 60) {
+        guard let f = tele.frame(at: t) else { print("  · \(Int(t))초: 없음"); continue }
+        print(String(format: "  · %3d초: %@  %@  기어 %@  방위 %5.1f°  핸들 %6.1f°  %@%@%@",
+                     Int(t), speedText(f.speedMps),
+                     f.hasLocation ? coordText(f.latitude, f.longitude) : "좌표 없음",
+                     f.gearLabel, f.heading, Double(f.steeringAngle),
+                     f.brake ? "제동 " : "", f.blinkerLeft ? "◀ " : "", f.blinkerRight ? "▶" : ""))
+    }
+    let route = tele.route(0, comp.timeline.duration)
+    print("  주행 경로 \(route.count)점, 1초 표본 \(driveSamples(tele, 0, comp.timeline.duration).count)개")
+}
+
+// ---------- 4. 이벤트 시각 ----------
+
+if let ev = clip.event?.timestamp {
+    let at = comp.timeline.time(at: ev)
+    print("\n■ 이벤트 \(stamp(ev)) → 합성 \(String(format: "%.2f", at))초 (되돌리면 \(stamp(comp.timeline.wallTime(at))))")
+}
+
+// ---------- 5. 내보내기 계획 ----------
+
+print("\n■ 내보내기 계획 (40초 구간)")
+for mode in ExportMode.allCases {
+    let plan = exportPlan(mode, durationSec: 40, sourceBytes: comp.sourceBytes(0, 40))
+    print("  · \(mode.label): \(plan.estimatedBytes / 1_000_000) MB"
+          + (plan.bitrate.map { ", \($0 / 1_000_000) Mbps" } ?? "")
+          + (plan.warningText.map { "  — " + $0 } ?? ""))
+}
+
+// ---------- 6. 자를 구간 정하기 (이벤트 앞 30초 ~ 뒤 10초) ----------
+
+let outDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROBE_OUT"] ?? "/tmp/dashcam-probe")
+try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+let eventTime = clip.event?.timestamp.map { comp.timeline.time(at: $0) }
+let center = eventTime ?? comp.timeline.duration / 2
+let range = (a: max(0, center - 30), b: min(comp.timeline.duration, center + 10))
+print("\n■ 구간 \(String(format: "%.1f–%.1f", range.a, range.b))초 (\(Int(range.b - range.a))초)")
+
+let clipA = comp.timeline.clipSeconds(range.a, origin: clip.start)
+let clipB = comp.timeline.clipSeconds(range.b, origin: clip.start)
+
+// ---------- 7. 지도 (MKMapSnapshotter) ----------
+
+let route = tele.route(clipA, clipB)
+print("\n■ 지도")
+print("  경로 \(route.count)점")
+let map = await MapMaker.make(route: route)
+if let map {
+    print("  그림 \(Int(map.image.size.width))×\(Int(map.image.size.height)) 포인트")
+    // 좌표 → 그림 좌표가 제대로 뒤집혔는지: 북쪽 점이 더 위(y 작음)에 와야 한다
+    if let first = route.first, let last = route.last {
+        let p = map.project(first.latitude, first.longitude)
+        let q = map.project(last.latitude, last.longitude)
+        print(String(format: "  처음 (%.5f, %.5f) → (%.1f, %.1f)", first.latitude, first.longitude, p.x, p.y))
+        print(String(format: "  끝   (%.5f, %.5f) → (%.1f, %.1f)", last.latitude, last.longitude, q.x, q.y))
+        let northIsUp = (first.latitude > last.latitude) == (p.y < q.y)
+        print("  위아래 방향: \(northIsUp ? "맞음 (북쪽이 위)" : "⚠︎ 뒤집힘")")
+    }
+    if let tiff = map.image.tiffRepresentation,
+       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+        try png.write(to: outDir.appendingPathComponent("map.png"))
+        print("  저장: \(outDir.appendingPathComponent("map.png").path)")
+    }
+} else {
+    print("  ⚠︎ 지도를 받지 못했습니다 (네트워크?)")
+}
+
+// ---------- 8. 주소 (CLGeocoder) ----------
+
+print("\n■ 주소")
+let samples = driveSamples(tele, clipA - 1, clipB + 1)
+let t1 = Date()
+let track = await AddressFinder.shared.track(for: samples, street: clip.event?.street)
+print("  표본 \(samples.count)개, \(String(format: "%.1f", Date().timeIntervalSince(t1)))초 걸림")
+if let track {
+    if track.isEmpty { print("  주소를 찾지 못함") }
+    for x in track.prefix(6) { print(String(format: "  · %6.1f초  %@   (신고용: %@)", x.time, x.place.short, x.place.full)) }
+} else {
+    print("  ⚠︎ 조회 실패 (네트워크?) — 차량이 적어 둔 도로명: \(clip.event?.street ?? "없음")")
+}
+
+// ---------- 9. 오버레이 한 장 그려 보기 ----------
+
+let feed = OverlayFeed(clipStart: clip.start, telemetry: tele, options: OverlayOptions(),
+                       map: map, addressTrack: track ?? [], note: "신호위반", plateAt: nil)
+let stillURL = outDir.appendingPathComponent("overlay.jpg")
+let fix = tele.fix(after: clipA)
+let meta = ExportMeta(date: comp.timeline.wallTime(center),
+                      latitude: fix?.latitude ?? clip.event?.latitude,
+                      longitude: fix?.longitude ?? clip.event?.longitude)
+let t2 = Date()
+try await Exporter.still(comp, at: center, feed: feed, meta: meta, to: stillURL)
+print("\n■ 오버레이 정지 화면")
+print("  \(String(format: "%.1f", Date().timeIntervalSince(t2)))초, "
+      + "\(((try? stillURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) / 1000) KB")
+print("  저장: \(stillURL.path)")
+
+// ---------- 10. 저장 (mp4) ----------
+
+if args.contains("--export") {
+    for mode in ExportMode.allCases {
+        let url = outDir.appendingPathComponent("export-\(mode.rawValue).mp4")
+        let plan = exportPlan(mode, durationSec: range.b - range.a,
+                              sourceBytes: comp.sourceBytes(range.a, range.b))
+        let t = Date()
+        do {
+            if mode == .original {
+                try await Exporter.exportOriginal(comp, from: range.a, to: range.b, meta: meta, to: url,
+                                                  onProgress: { _ in })
+            } else {
+                try await Exporter.exportOverlay(comp, from: range.a, to: range.b, feed: feed,
+                                                 bitrate: plan.bitrate ?? 20_000_000, meta: meta, to: url,
+                                                 onProgress: { _ in })
+            }
+            let size = ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) / 1_000_000
+            print("\n■ 저장 — \(mode.label)")
+            print("  \(size) MB, \(String(format: "%.1f", Date().timeIntervalSince(t)))초")
+            print("  \(url.path)")
+            let saved = AVURLAsset(url: url)
+            let d = try await saved.load(.duration)
+            print(String(format: "  길이 %.2f초", d.seconds))
+            if let created = try? await saved.load(.creationDate), let v = try? await created.load(.stringValue) {
+                print("  촬영 시각 메타데이터: \(v)")
+            }
+            let meta = try await saved.load(.metadata)
+            for m in meta where m.commonKey == .commonKeyLocation {
+                print("  좌표 메타데이터: \(try await m.load(.stringValue) ?? "-")")
+            }
+        } catch {
+            print("\n■ 저장 — \(mode.label): ⚠︎ \(error.localizedDescription)")
+        }
+    }
+}
+
+print("\n완료")
