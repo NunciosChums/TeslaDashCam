@@ -55,6 +55,7 @@ struct RootView: View {
 
 struct ClipList: View {
     @ObservedObject var model: AppModel
+    @Local private var hovered: Clip.ID?
 
     private var selection: Binding<Clip.ID?> {
         Binding(get: { model.selection },
@@ -73,7 +74,23 @@ struct ClipList: View {
                 }
             }
             ForEach(model.sortedClips) { clip in
-                ClipRow(clip: clip).tag(clip.id)
+                ClipRow(clip: clip,
+                        showsRemove: hovered == clip.id || model.selection == clip.id,
+                        remove: { Task { await model.remove(clip.id) } })
+                    .tag(clip.id)
+                    .onHover { inside in
+                        if inside { hovered = clip.id }
+                        else if hovered == clip.id { hovered = nil }
+                    }
+                    .contextMenu {
+                        Button("목록에서 제거") { Task { await model.remove(clip.id) } }
+                    }
+            }
+            if model.removedCount > 0 {
+                Text("목록에서 뺀 클립 \(model.removedCount)개 — 폴더를 다시 열면 돌아옵니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .selectionDisabled()
             }
         }
         .listStyle(.sidebar)
@@ -82,7 +99,9 @@ struct ClipList: View {
                 ProgressView("읽는 중…").controlSize(.small)
             } else if model.library.clips.isEmpty && model.notes.isEmpty {
                 ContentUnavailableView("클립 없음", systemImage: "film.stack",
-                                       description: Text("TeslaCam 폴더를 여세요."))
+                                       description: Text(model.removedCount > 0
+                                                         ? "폴더를 다시 열면 돌아옵니다."
+                                                         : "TeslaCam 폴더를 여세요."))
             }
         }
         .toolbar {
@@ -110,6 +129,8 @@ struct ClipList: View {
 
 struct ClipRow: View {
     let clip: Clip
+    var showsRemove = false
+    var remove: () -> Void = {}
 
     private var icon: String {
         switch clip.kind {
@@ -137,6 +158,17 @@ struct ClipRow: View {
                         .foregroundStyle(.orange)
                 }
             }
+            Spacer(minLength: 4)
+            // 목록에서만 뺀다. 영상 파일은 그대로 둔다.
+            Button(action: remove) {
+                Image(systemName: "trash")
+                    .imageScale(.small)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .opacity(showsRemove ? 1 : 0)
+            .help("목록에서 제거 (영상 파일은 지우지 않습니다)")
+            .padding(.top, 1)
         }
         .padding(.vertical, 2)
     }

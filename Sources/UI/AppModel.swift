@@ -20,6 +20,9 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var recentFolders: [URL] = Defaults.recentFolders
 
+    /// 목록에서 뺀 클립 수. 다시 여는 법을 알려 주는 데 쓴다.
+    @Published private(set) var removedCount = 0
+
     /// 목록을 오래된 것부터 보여 줄지. 끄면 최신 것이 맨 위로 온다.
     @Published var oldestFirst = Defaults.oldestFirst {
         didSet { Defaults.oldestFirst = oldestFirst }
@@ -78,6 +81,7 @@ final class AppModel: ObservableObject {
         guard !urls.isEmpty else { return }
         isScanning = true
         notes = []
+        removedCount = 0
         defer { isScanning = false }
 
         let scan = await Task.detached(priority: .userInitiated) { FolderScan.scan(urls) }.value
@@ -127,6 +131,18 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: 클립 고르기
+
+    /// 목록에서만 뺀다. 파일은 건드리지 않으므로 폴더를 다시 열면 돌아온다.
+    func remove(_ id: Clip.ID) async {
+        let shown = sortedClips
+        guard let at = shown.firstIndex(where: { $0.id == id }) else { return }
+        library.clips.removeAll { $0.id == id }
+        removedCount += 1
+        guard selection == id else { return }
+        // 뺀 자리에 올라온 클립으로 옮긴다 (마지막이었으면 그 앞)
+        let left = sortedClips
+        await select(left.indices.contains(at) ? left[at].id : left.last?.id)
+    }
 
     func select(_ id: Clip.ID?) async {
         selection = id
