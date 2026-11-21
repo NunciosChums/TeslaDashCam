@@ -29,6 +29,9 @@
 | `⌘S` / `⇧⌘S` | 영상 저장 / 정지 화면 저장 |
 | `⌘R` | 지금 보는 원본을 Finder 에서 보기 |
 
+목록은 오래된 것이 위, 최근 것이 아래입니다. 사이드바 툴바의 ↑↓ 메뉴에서 뒤집을 수 있고
+그 선택은 기억합니다. 행의 휴지통 단추는 **목록에서만** 빼므로, 폴더를 다시 열면 돌아옵니다.
+
 저장은 두 가지입니다.
 
 - **원본 그대로** — 압축된 프레임을 그대로 옮깁니다. 화질이 전혀 떨어지지 않고 30초 구간이 0.1초면 끝납니다.
@@ -82,8 +85,8 @@ macOS 에는 그 대부분이 이미 들어 있습니다.
 | 1분 파일 이어 붙이기 | MP4 상자를 직접 파싱 | `AVMutableComposition` |
 | 무손실 자르기 | MOV 라이터를 손으로 작성 (약 250줄) | `AVAssetExportSession` passthrough |
 | 오버레이 입혀 다시 인코딩 | WebCodecs | `AVAssetReader`/`AVAssetWriter` (VideoToolbox 하드웨어 인코딩) |
-| 지도 | OpenStreetMap 벡터 타일을 받아 도로·건물·글자를 직접 그림 (약 200줄) | `MKMapSnapshotter` (애플 지도) |
-| 주소 | Overpass API 로 도로 모양을 받아 방위까지 따져 직접 매칭 (약 120줄) | `CLGeocoder` + 차량이 적어 둔 도로명 |
+| 지도 | OpenStreetMap 벡터 타일을 받아 도로·건물·글자를 직접 그림 (약 200줄) | `MKMapSnapshotter` (애플 지도, 주변 장소까지) |
+| 주소 | Overpass API 로 도로 모양을 받아 방위까지 따져 직접 매칭 (약 120줄) | `CLGeocoder` (지번 주소) |
 | 번호판 읽기 | ONNX 모델 두 개를 내려받아 WASM 으로 실행 (약 400줄) | `Vision` (`ko-KR`) |
 | 오버레이 그리기 | canvas 2D | AppKit — 미리보기와 저장이 **같은 함수**를 씁니다 |
 | 정지 화면 EXIF | EXIF 라이터를 손으로 작성 | `CGImageDestination` |
@@ -94,10 +97,13 @@ H.264 SEI 를 꺼내 주는 API 가 없어서 [`Sources/Core/SEI.swift`](Sources
 직접 읽습니다. 다만 디코딩은 하지 않고 압축 샘플만 지나가므로, 11분 클립 전체(22,391프레임)를
 0.5초에 읽습니다.
 
-주소는 한 가지가 다릅니다. 애플 지도는 한국에서 도로명이 아니라 지번을 돌려줍니다
-("경기도 구리시 교문동 260-9"). 그래서 행정 구역은 지오코더에서, 도로명은 차량이
-`event.json` 에 적어 둔 값에서 가져와 **"경기도 구리시 경춘로"** 를 만듭니다. 외부 지도 서버에
-도로망을 따로 묻지 않습니다. 신고 정보 칸에는 지번까지 붙은 전체 주소가 들어갑니다.
+주소는 한 가지가 다릅니다. 애플 지도는 한국에서 도로명이 아니라 지번을 돌려줍니다.
+영상에는 그 지번을 그대로 입힙니다 — **"경기도 구리시 교문동 259-6"** 처럼 어디였는지가
+또렷합니다. 지번이 없는 곳에서만 차량이 `event.json` 에 적어 둔 도로명으로 갈음합니다
+("경기도 구리시 경춘로"). 어느 쪽이든 외부 지도 서버에 도로망을 따로 묻지 않습니다.
+
+지도에는 경로와 함께 애플이 아는 장소(병원·가게·사거리 이름)가 나옵니다. 도로명보다
+먼저 "아, 거기" 하고 알아보게 되는 경우가 많습니다.
 
 <br>
 
@@ -114,8 +120,8 @@ Sources/
     SEI.swift            테슬라가 심어 둔 주행 정보 (직접 이식한 유일한 부분)
     Media.swift          AVMutableComposition 만들기, 텔레메트리 읽기
     Overlay.swift        영상에 입히는 것들 — 미리보기와 저장이 같이 쓴다
-    MapSnapshot.swift    MKMapSnapshotter
-    Geocoder.swift       CLGeocoder + 차량이 적어 둔 도로명
+    MapSnapshot.swift    MKMapSnapshotter (경로 + 주변 장소)
+    Geocoder.swift       CLGeocoder 지번 주소 (없으면 차량이 적어 둔 도로명)
     PlateReader.swift    Vision 번호판 인식
     Exporter.swift       mp4 저장 (무손실 / 오버레이) 과 정지 화면
   UI/
