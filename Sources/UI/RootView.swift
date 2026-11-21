@@ -72,7 +72,7 @@ struct ClipList: View {
                     }
                 }
             }
-            ForEach(model.library.clips) { clip in
+            ForEach(model.sortedClips) { clip in
                 ClipRow(clip: clip).tag(clip.id)
             }
         }
@@ -86,6 +86,18 @@ struct ClipList: View {
             }
         }
         .toolbar {
+            ToolbarItem {
+                Menu {
+                    Picker("순서", selection: $model.oldestFirst) {
+                        Text("오래된 것부터").tag(true)
+                        Text("최신 것부터").tag(false)
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("순서", systemImage: "arrow.up.arrow.down")
+                }
+                .help("목록 순서")
+            }
             ToolbarItem {
                 Button { model.pickFolder() } label: {
                     Label("폴더 열기", systemImage: "folder")

@@ -20,6 +20,16 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var recentFolders: [URL] = Defaults.recentFolders
 
+    /// 목록을 오래된 것부터 보여 줄지. 끄면 최신 것이 맨 위로 온다.
+    @Published var oldestFirst = Defaults.oldestFirst {
+        didSet { Defaults.oldestFirst = oldestFirst }
+    }
+
+    /// 목록에 보여 줄 순서. buildClips 는 늘 최신 것부터 돌려준다.
+    var sortedClips: [Clip] {
+        oldestFirst ? library.clips.reversed() : library.clips
+    }
+
     init() {
         saveFolder = Defaults.saveFolder
         if let last = recentFolders.first, FileManager.default.fileExists(atPath: last.path) {
@@ -95,7 +105,7 @@ final class AppModel: ObservableObject {
         self.notes = notes
 
         if remember { addRecents(urls) }
-        await select(library.clips.first?.id)
+        await select(sortedClips.first?.id)
     }
 
     private func addRecents(_ urls: [URL]) {
@@ -136,10 +146,16 @@ final class AppModel: ObservableObject {
 enum Defaults {
     private static let recentKey = "dashcam.recentFolders"
     private static let saveKey = "dashcam.saveFolder"
+    private static let oldestFirstKey = "dashcam.oldestFirst"
 
     static var recentFolders: [URL] {
         get { (UserDefaults.standard.array(forKey: recentKey) as? [String] ?? []).map { URL(fileURLWithPath: $0) } }
         set { UserDefaults.standard.set(newValue.map(\.path), forKey: recentKey) }
+    }
+
+    static var oldestFirst: Bool {
+        get { UserDefaults.standard.object(forKey: oldestFirstKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: oldestFirstKey) }
     }
 
     static var saveFolder: URL? {
