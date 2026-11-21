@@ -14,7 +14,7 @@ struct RootView: View {
                 .navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 360)
         } detail: {
             if let player = model.player {
-                PlayerView(model: player, app: model)
+                PlayerView(model: player)
                     .id(player.clip.id)
             } else {
                 EmptyState(model: model)

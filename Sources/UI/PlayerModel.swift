@@ -511,7 +511,8 @@ final class PlayerModel: ObservableObject {
                 self.plateText = result.text
                 self.options.plate = true
                 self.plateNote = result.text.isEmpty
-                    ? "번호를 읽지 못했습니다. 확대 화면을 보고 직접 입력하세요." : ""
+                    ? "번호를 읽지 못했습니다. 확대 화면을 보고 직접 입력하세요."
+                    : result.uncertain ? "? 자리는 확대 화면을 보고 직접 고치세요." : ""
             } catch is CancellationError {
                 self?.plateNote = ""
             } catch {

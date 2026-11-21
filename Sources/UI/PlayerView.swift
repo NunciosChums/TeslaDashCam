@@ -6,7 +6,6 @@ import SwiftUI
 
 struct PlayerView: View {
     @ObservedObject var model: PlayerModel
-    let app: AppModel
     @Local private var keyMonitor: Any?
 
     private var aspect: CGFloat {
