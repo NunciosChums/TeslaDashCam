@@ -346,9 +346,11 @@ final class PlayerModel: ObservableObject {
                     MKCoordinateSpan(latitudeDelta: 0.004, longitudeDelta: 0.004)),
             ])
         case .naver:
-            // 네이버는 경도가 먼저다
-            let lat = String(format: "%.6f", c.latitude), lon = String(format: "%.6f", c.longitude)
-            guard let url = URL(string: "https://map.naver.com/p/?c=\(lon),\(lat),17,0,0,0,dh") else { return }
+            // 지도를 그 자리로 옮기기만 하는 ?c=<경도>,<위도>… 와 달리, 좌표를 검색어로 넣으면
+            // 그 지점이 결과로 찍히면서 주소까지 함께 나온다. 사람이 직접 검색하는 것과 같다.
+            let query = coordText(c.latitude, c.longitude)
+                .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+            guard let url = URL(string: "https://map.naver.com/p/search/\(query)") else { return }
             NSWorkspace.shared.open(url)
         }
     }
