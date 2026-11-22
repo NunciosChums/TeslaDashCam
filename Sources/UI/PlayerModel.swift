@@ -17,7 +17,11 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var isLoading = true
 
     /// 합성 시간(초) 기준 재생 위치
-    @Published var position: Double = 0 { didSet { followMap() } }
+    @Published var position: Double = 0 { didSet { followMap(); followAddress() } }
+    /// 시간 막대를 끄는 중. 이 동안은 주소를 묻지 않고, 손을 뗄 때 한 번 묻는다.
+    var isScrubbing = false {
+        didSet { if !isScrubbing { followAddress() } }
+    }
     @Published var rangeA: Double = 0
     @Published var rangeB: Double = 0
     @Published private(set) var eventTime: Double?
@@ -61,7 +65,11 @@ final class PlayerModel: ObservableObject {
 
     private var timeObserver: Any?
     private var rateObserver: NSKeyValueObservation?
-    private var contextTask: Task<Void, Never>?
+    private var addressTask: Task<Void, Never>?
+    /// 주소를 맞춰 둔(또는 맞추는 중인) 자리(클립 초). 재생 머리가 이 밖으로 나가면 다시 묻는다.
+    private var addressSpan: ClosedRange<Double>?
+    /// `addressTrack` 이 실제로 덮는 자리(클립 초). 이 밖에서는 낡은 주소 대신 nil 을 보인다.
+    private var addressCovers: ClosedRange<Double>?
     private var mapTask: Task<Void, Never>?
     /// 지도 조각이 모자란지 마지막으로 본 자리(클립 초). 1초 넘게 움직였을 때만 다시 본다.
     private var mapCheckedAt = -Double.infinity
@@ -87,7 +95,7 @@ final class PlayerModel: ObservableObject {
     }
 
     func close() {
-        contextTask?.cancel()
+        addressTask?.cancel()
         mapTask?.cancel()
         exportTask?.cancel()
         plateTask?.cancel()
@@ -246,19 +254,11 @@ final class PlayerModel: ObservableObject {
 
     // MARK: 지도·주소
 
-    /// 구간이 바뀔 때마다 주소를 다시 맞춘다. 잇따라 바뀌면 마지막 것만 한다.
-    /// 지도는 구간과 상관없이 재생 머리를 따라가므로(`followMap`) 여기서는 켜고 끄기만 한다.
+    /// 지도·주소를 켜고 끈다. 둘 다 구간과 상관없이 재생 머리를 따라간다
+    /// (`followMap`, `followAddress`). 저장할 때는 구간에 맞춰 따로 채운다.
     private func refreshContext() {
-        contextTask?.cancel()
-        guard let comp, !telemetry.isEmpty else { return }
-        let clipA = comp.timeline.clipSeconds(rangeA, origin: clip.start)
-        let clipB = comp.timeline.clipSeconds(rangeB, origin: clip.start)
-        let here = comp.timeline.clipSeconds(position, origin: clip.start)
-        let wantMap = options.map
-        let wantAddress = options.location
-        let street = clip.event?.street
-
-        if wantMap {
+        guard comp != nil, !telemetry.isEmpty else { return }
+        if options.map {
             if map == nil {
                 map = MapTrack(route: MapMaker.thinned(telemetry.route(0, .greatestFiniteMagnitude)))
             }
@@ -268,23 +268,60 @@ final class PlayerModel: ObservableObject {
             mapTask = nil
             map = nil
         }
-        if !wantAddress { addressTrack = []; addressState = .idle }
-        guard wantAddress else { return }
-        if addressTrack.isEmpty { addressState = .loading }
+        if options.location {
+            followAddress()
+        } else {
+            addressTask?.cancel()
+            addressTask = nil
+            addressSpan = nil
+            addressCovers = nil
+            addressTrack = []
+            addressState = .idle
+        }
+    }
 
-        contextTask = Task { [weak self] in
+    /// 주소를 맞춰 두는 범위: 재생 머리 뒤 30초 ~ 앞 90초
+    private static let addressBehind = 30.0, addressAhead = 90.0
+
+    /// 재생 머리가 주소를 맞춰 둔 자리 끝에 다가가거나 벗어나면 그 둘레를 다시 묻는다.
+    /// 막대를 끄는 동안은 묻지 않고, 건너뛰기처럼 잇따라 옮기면 0.25초 뒤 마지막 자리만 묻는다.
+    private func followAddress() {
+        guard options.location, !isScrubbing, let comp,
+              let first = telemetry.times.first, let last = telemetry.times.last else { return }
+        let here = comp.timeline.clipSeconds(position, origin: clip.start)
+        if let span = addressSpan, span.contains(here) {
+            // 끝까지 여유가 있거나 그쪽이 클립 끝이면 그대로 둔다
+            let roomBehind = here - span.lowerBound >= 5 || span.lowerBound <= first
+            let roomAhead = span.upperBound - here >= 20 || span.upperBound >= last
+            if roomBehind && roomAhead { return }
+        }
+
+        let lo = here - Self.addressBehind, hi = here + Self.addressAhead
+        addressSpan = lo...hi
+        addressTask?.cancel()
+        if addressCovers.map({ !$0.contains(here) }) ?? true { addressState = .loading }
+        let street = clip.event?.street
+
+        addressTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, let self else { return }
-
-            // 구간과 재생 머리를 함께 덮되, 너무 길면(긴 클립) 4분으로 끊는다
-            var lo = min(clipA, here) - 15, hi = max(clipB, here) + 15
-            if hi - lo > 240 { lo = clipA - 15; hi = clipB + 15 }
-            let samples = driveSamples(telemetry, lo, hi)
+            let samples = driveSamples(self.telemetry, lo, hi)
             let track = await AddressFinder.shared.track(for: samples, street: street)
             guard !Task.isCancelled else { return }
             self.addressTrack = track ?? []
+            self.addressCovers = track == nil ? nil : lo...hi
             self.addressState = track == nil ? .failed : .ready
+            self.addressTask = nil
         }
+    }
+
+    /// 저장할 구간의 주소. 재생 머리를 따라가는 것과 따로 구간 전체를 묻는다(대부분 담아 둔 값).
+    private func addressForExport(_ a: Double, _ b: Double) async -> [AddressStamp] {
+        guard let comp else { return [] }
+        let clipA = comp.timeline.clipSeconds(a, origin: clip.start)
+        let clipB = comp.timeline.clipSeconds(b, origin: clip.start)
+        let samples = driveSamples(telemetry, clipA - 1, clipB + 1)
+        return await AddressFinder.shared.track(for: samples, street: clip.event?.street) ?? []
     }
 
     /// 지도 조각 하나가 그림으로 십여 MB 라 재생 머리 가까운 것만 이만큼 남긴다
@@ -341,7 +378,10 @@ final class PlayerModel: ObservableObject {
     /// 애플 지도에서 찾은, 지금 위치의 주소
     var detectedAddress: String? {
         guard let comp else { return nil }
-        return address(in: addressTrack, at: comp.timeline.clipSeconds(position, origin: clip.start))
+        let here = comp.timeline.clipSeconds(position, origin: clip.start)
+        // 맞춰 둔 자리 밖이면 낡은 주소를 보이지 않는다 — 곧 새로 묻는다
+        guard addressCovers?.contains(here) == true else { return nil }
+        return address(in: addressTrack, at: here)
     }
 
     /// 직접 적은 것이 있으면 그것, 없으면 찾은 것
@@ -494,6 +534,11 @@ final class PlayerModel: ObservableObject {
         exportTask = Task { [weak self] in
             var feed = base
             do {
+                if mode != .original, feed.options.location, feed.addressOverride == nil, let self {
+                    self.status = Status(text: "주소 찾는 중…")
+                    feed.addressTrack = await self.addressForExport(range.a, range.b)
+                    try Task.checkCancellation()
+                }
                 if mode != .original, feed.options.map, let self {
                     self.status = Status(text: "지도 받는 중…")
                     feed.map = await self.mapForExport(range.a, range.b)
@@ -545,6 +590,9 @@ final class PlayerModel: ObservableObject {
         Task { [weak self] in
             var feed = base
             do {
+                if feed?.options.location == true, feed?.addressOverride == nil, let self {
+                    feed?.addressTrack = await self.addressForExport(at, at)
+                }
                 if feed?.options.map == true, let self {
                     feed?.map = await self.mapForExport(at, at)
                 }

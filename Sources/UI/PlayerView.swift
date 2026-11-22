@@ -87,7 +87,8 @@ struct PlayerView: View {
             Scrubber(duration: comp.timeline.duration,
                      position: model.position,
                      rangeA: model.rangeA, rangeB: model.rangeB,
-                     eventTime: model.eventTime) { t in
+                     eventTime: model.eventTime,
+                     onScrub: { model.isScrubbing = $0 }) { t in
                 Task { await model.seek(to: t) }
             }
 
@@ -169,6 +170,8 @@ struct Scrubber: View {
     let rangeA: Double
     let rangeB: Double
     let eventTime: Double?
+    /// 끌기 시작(true)과 끝(false)
+    let onScrub: (Bool) -> Void
     let onSeek: (Double) -> Void
 
     var body: some View {
@@ -192,10 +195,13 @@ struct Scrubber: View {
             }
             .frame(width: w, height: geo.size.height)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
-                guard w > 0 else { return }
-                onSeek(min(max(0, v.location.x / w), 1) * duration)
-            })
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { v in
+                    guard w > 0 else { return }
+                    onScrub(true)
+                    onSeek(min(max(0, v.location.x / w), 1) * duration)
+                }
+                .onEnded { _ in onScrub(false) })
         }
         .frame(height: 26)
     }
