@@ -319,22 +319,7 @@ enum Overlay {
             path.stroke()
         }
 
-        // 지금 자리와 바라보는 쪽 (방위는 북쪽부터 시계 방향)
-        let r = 9 * s, a = (sei.heading - 90) * .pi / 180
-        let wedge = NSBezierPath()
-        wedge.move(to: CGPoint(x: c.x + cos(a) * r * 2.4, y: c.y + sin(a) * r * 2.4))
-        wedge.line(to: CGPoint(x: c.x + cos(a + 2.4) * r * 1.1, y: c.y + sin(a + 2.4) * r * 1.1))
-        wedge.line(to: CGPoint(x: c.x + cos(a - 2.4) * r * 1.1, y: c.y + sin(a - 2.4) * r * 1.1))
-        wedge.close()
-        NSColor.white.setFill()
-        wedge.fill()
-
-        let dot = NSBezierPath(ovalIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
-        blue.setFill()
-        dot.fill()
-        dot.lineWidth = 3 * s
-        NSColor.white.setStroke()
-        dot.stroke()
+        drawUserLocation(at: c, heading: sei.heading, s: s)
 
         // 애플 지도 표기
         let credit = "지도 © Apple"
@@ -347,6 +332,35 @@ enum Overlay {
                                   withAttributes: ca)
 
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// 지금 자리와 바라보는 쪽: 가는 쪽을 가리키는 흰 테두리 파란 삼각형 하나.
+    /// 삼각형의 무게중심이 지금 자리에 오도록 놓는다.
+    /// 지도가 정지 그림(스냅샷)이라 MapKit 의 내 위치 뷰를 얹을 수 없어서 직접 그린다.
+    private static func drawUserLocation(at c: CGPoint, heading: Double, s: Double) {
+        guard let cg = NSGraphicsContext.current?.cgContext else { return }
+
+        // 방위는 북쪽부터 시계 방향, 그림 좌표는 y 가 아래로
+        let a = (heading - 90) * .pi / 180
+        func at(_ ahead: Double, _ side: Double) -> CGPoint {   // 앞쪽으로 ahead, 옆으로 side
+            CGPoint(x: c.x + cos(a) * ahead - sin(a) * side, y: c.y + sin(a) * ahead + cos(a) * side)
+        }
+        // 꼭짓점: 앞 (20, 0), 뒤 (-10, ±9) → 무게중심이 (0, 0). 길쭉해야 앞뒤가 한눈에 보인다.
+        let arrow = CGMutablePath()
+        arrow.move(to: at(20 * s, 0))
+        arrow.addLine(to: at(-10 * s, 9 * s))
+        arrow.addLine(to: at(-10 * s, -9 * s))
+        arrow.closeSubpath()
+
+        cg.saveGState()
+        cg.setShadow(offset: .zero, blur: 5 * s, color: NSColor(white: 0, alpha: 0.45).cgColor)
+        cg.addPath(arrow)
+        cg.setFillColor(blue.cgColor)
+        cg.setStrokeColor(NSColor.white.cgColor)
+        cg.setLineWidth(3 * s)
+        cg.setLineJoin(.round)
+        cg.drawPath(using: .fillStroke)
+        cg.restoreGState()
     }
 
     // MARK: 번호판
