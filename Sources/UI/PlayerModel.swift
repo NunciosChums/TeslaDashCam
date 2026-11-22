@@ -25,6 +25,10 @@ final class PlayerModel: ObservableObject {
     @Published var rangeA: Double = 0
     @Published var rangeB: Double = 0
     @Published private(set) var eventTime: Double?
+    /// 시간 막대 뒤에 까는 필름 띠. 클립을 `filmstripCount` 칸으로 고르게 나눈 각 칸 가운데의 프레임.
+    @Published private(set) var filmstrip: [CGImage?] = []
+    static let filmstripCount = 32
+    private var filmstripTask: Task<Void, Never>?
     @Published private(set) var isPlaying = false
 
     @Published private(set) var telemetry = Telemetry()
@@ -99,6 +103,7 @@ final class PlayerModel: ObservableObject {
         mapTask?.cancel()
         exportTask?.cancel()
         plateTask?.cancel()
+        filmstripTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         rateObserver = nil
@@ -135,6 +140,7 @@ final class PlayerModel: ObservableObject {
         }
         self.camera = camera
         comp = built
+        makeFilmstrip(built)
 
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         player.replaceCurrentItem(with: AVPlayerItem(asset: built.asset))
@@ -244,12 +250,55 @@ final class PlayerModel: ObservableObject {
         refreshContext()
     }
 
+    /// 손잡이로 줄일 수 있는 가장 짧은 구간
+    private var minRange: Double { min(1, comp?.timeline.duration ?? 0) }
+
+    /// 노란 손잡이를 끌 때. 사진첩처럼 재생을 멈추고 손잡이 자리 프레임을 보여 준다.
+    func trimStart(to t: Double) {
+        rangeA = min(max(0, t), max(0, rangeB - minRange))
+        Task { await seek(to: rangeA) }
+    }
+
+    func trimEnd(to t: Double) {
+        guard let comp else { return }
+        rangeB = max(min(comp.timeline.duration, t), rangeA + minRange)
+        Task { await seek(to: rangeB) }
+    }
+
     var rangeLength: Double { max(0, rangeB - rangeA) }
 
     var plan: ExportPlan {
         guard let comp else { return ExportPlan(bitrate: nil, estimatedBytes: 0, warning: nil) }
         return exportPlan(mode, durationSec: rangeLength,
                           sourceBytes: mode == .original ? comp.sourceBytes(rangeA, rangeB) : 0)
+    }
+
+    // MARK: 필름 띠
+
+    /// 키프레임 가까이에서 뽑아도 되니 허용 오차를 칸 너비 절반까지 준다. 11분 클립도 금방 찬다.
+    private func makeFilmstrip(_ comp: Composition) {
+        filmstripTask?.cancel()
+        let n = Self.filmstripCount, duration = comp.timeline.duration
+        filmstrip = Array(repeating: nil, count: n)
+        guard duration > 0 else { return }
+
+        let gen = AVAssetImageGenerator(asset: comp.asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 200, height: 0)
+        let tolerance = CMTime(seconds: duration / Double(n) / 2, preferredTimescale: 600)
+        gen.requestedTimeToleranceBefore = tolerance
+        gen.requestedTimeToleranceAfter = tolerance
+        let times = (0..<n).map {
+            CMTime(seconds: (Double($0) + 0.5) / Double(n) * duration, preferredTimescale: 600)
+        }
+        filmstripTask = Task { [weak self] in
+            for await result in gen.images(for: times) {
+                guard !Task.isCancelled, let self else { return }
+                guard let image = try? result.image,
+                      let i = times.firstIndex(of: result.requestedTime) else { continue }
+                self.filmstrip[i] = image
+            }
+        }
     }
 
     // MARK: 지도·주소

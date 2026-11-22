@@ -84,13 +84,7 @@ struct PlayerView: View {
                     .foregroundStyle(.orange)
             }
 
-            Scrubber(duration: comp.timeline.duration,
-                     position: model.position,
-                     rangeA: model.rangeA, rangeB: model.rangeB,
-                     eventTime: model.eventTime,
-                     onScrub: { model.isScrubbing = $0 }) { t in
-                Task { await model.seek(to: t) }
-            }
+            TrimBar(model: model, comp: comp)
 
             HStack {
                 Text(clock(model.position))
@@ -159,50 +153,5 @@ struct PlayerView: View {
             }
             return nil
         }
-    }
-}
-
-// MARK: - 시간 막대
-
-struct Scrubber: View {
-    let duration: Double
-    let position: Double
-    let rangeA: Double
-    let rangeB: Double
-    let eventTime: Double?
-    /// 끌기 시작(true)과 끝(false)
-    let onScrub: (Bool) -> Void
-    let onSeek: (Double) -> Void
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let x = { (t: Double) in duration > 0 ? CGFloat(t / duration) * w : 0 }
-            ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary).frame(height: 8)
-                Capsule().fill(Color.accentColor.opacity(0.55))
-                    .frame(width: max(0, x(rangeB) - x(rangeA)), height: 8)
-                    .offset(x: x(rangeA))
-                if let ev = eventTime {
-                    RoundedRectangle(cornerRadius: 1).fill(.red)
-                        .frame(width: 4, height: 18)
-                        .offset(x: x(ev) - 2)
-                }
-                RoundedRectangle(cornerRadius: 1.5).fill(.white)
-                    .frame(width: 3, height: 24)
-                    .shadow(color: .black.opacity(0.5), radius: 1)
-                    .offset(x: x(position) - 1.5)
-            }
-            .frame(width: w, height: geo.size.height)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { v in
-                    guard w > 0 else { return }
-                    onScrub(true)
-                    onSeek(min(max(0, v.location.x / w), 1) * duration)
-                }
-                .onEnded { _ in onScrub(false) })
-        }
-        .frame(height: 26)
     }
 }
