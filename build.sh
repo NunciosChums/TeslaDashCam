@@ -3,10 +3,10 @@
 #
 # Xcode 없이 Command Line Tools(`xcode-select --install`)만으로 빌드한다.
 # 만들어진 .app 은 개발 도구가 전혀 없는 macOS 에서도 그대로 실행된다.
+# 애플 실리콘(arm64) 전용이다.
 #
-#   ./build.sh                기본: 현재 아키텍처용 릴리스 빌드
+#   ./build.sh                기본: 릴리스 빌드
 #   ./build.sh --debug        최적화 없이, 디버그 정보 포함
-#   ./build.sh --universal    arm64 + x86_64 유니버설 바이너리
 #   ./build.sh --run          빌드 후 바로 실행
 #   ./build.sh --clean        build/ 를 비우고 처음부터
 
@@ -20,16 +20,14 @@ BUILD_DIR="build"
 APP="$BUILD_DIR/$APP_NAME.app"
 
 MODE_FLAGS=(-O)
-UNIVERSAL=0
 RUN=0
 
 for arg in "$@"; do
   case "$arg" in
     --debug)     MODE_FLAGS=(-Onone -g) ;;
-    --universal) UNIVERSAL=1 ;;
     --run)       RUN=1 ;;
     --clean)     rm -rf "$BUILD_DIR" ;;
-    -h|--help)   sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)   sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)           echo "알 수 없는 옵션: $arg" >&2; exit 2 ;;
   esac
 done
@@ -63,32 +61,17 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # ---------- 컴파일 ----------
 
-compile() {   # compile <arch> <출력경로>
-  local arch=$1 out=$2
-  swiftc "${MODE_FLAGS[@]}" \
+echo "▸ 컴파일 (arm64, ${#SOURCES[@]}개 파일)"
+swiftc "${MODE_FLAGS[@]}" \
     -parse-as-library \
-    -target "$arch-apple-macos$MIN_MACOS" \
+    -target "arm64-apple-macos$MIN_MACOS" \
     -sdk "$SDK" \
     -module-name "$APP_NAME" \
     -framework AppKit -framework AVFoundation -framework AVKit \
     -framework CoreImage -framework CoreLocation -framework CoreMedia \
     -framework MapKit -framework SwiftUI -framework UniformTypeIdentifiers -framework Vision \
-    -o "$out" \
+    -o "$APP/Contents/MacOS/$APP_NAME" \
     "${SOURCES[@]}"
-}
-
-HOST_ARCH=$(uname -m)
-if [ "$UNIVERSAL" = 1 ]; then
-  echo "▸ 컴파일 (arm64 + x86_64, ${#SOURCES[@]}개 파일)"
-  mkdir -p "$BUILD_DIR/obj"
-  compile arm64  "$BUILD_DIR/obj/$APP_NAME-arm64"
-  compile x86_64 "$BUILD_DIR/obj/$APP_NAME-x86_64"
-  lipo -create -output "$APP/Contents/MacOS/$APP_NAME" \
-    "$BUILD_DIR/obj/$APP_NAME-arm64" "$BUILD_DIR/obj/$APP_NAME-x86_64"
-else
-  echo "▸ 컴파일 ($HOST_ARCH, ${#SOURCES[@]}개 파일)"
-  compile "$HOST_ARCH" "$APP/Contents/MacOS/$APP_NAME"
-fi
 
 # ---------- 아이콘 ----------
 
