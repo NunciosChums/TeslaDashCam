@@ -205,9 +205,9 @@ struct SidePanel: View {
 
             HStack(alignment: .top) {
                 Stat("구간", "\(Int(model.rangeLength.rounded()))초")
-                Stat("예상 크기", "\(model.plan.estimatedBytes / 1_000_000) MB")
-                if let bitrate = model.plan.bitrate {
-                    Stat("화질", "\(bitrate / 1_000_000) Mbps")
+                Stat("예상 크기", model.plan.estimatedText)
+                if model.plan.reencodes {
+                    Stat("화질", "자동")
                 }
             }
 
@@ -218,6 +218,10 @@ struct SidePanel: View {
             }
             if model.mode == .original {
                 Text("압축된 프레임을 그대로 옮깁니다 — 화질이 전혀 떨어지지 않고 거의 즉시 끝납니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("장면에 맞춰 압축합니다 — 움직임과 잔무늬가 적을수록 작아집니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -39,12 +39,15 @@ enum ExportError: LocalizedError {
     case cancelled
     case failed(String)
     case noFrames
+    /// 쓰는 중에 크기 한도를 넘었다 (exportOverlay 가 받아 비트레이트를 낮춰 다시 굽는다)
+    case overBudget
 
     var errorDescription: String? {
         switch self {
         case .cancelled: return nil
         case .failed(let m): return m
         case .noFrames: return "구간에 영상이 없습니다."
+        case .overBudget: return "크기 한도를 넘었습니다."
         }
     }
 }
@@ -136,8 +139,31 @@ enum Exporter {
 
     // MARK: - 오버레이 입혀 다시 인코딩
 
+    /// 품질 기준(overlayQuality)으로 굽는다. 장면에 맞춰 비트를 쓰니 쉬운 장면은 훨씬 작아진다.
+    /// 다만 크기를 미리 알 수 없어서, capBytes 를 넘으면 그 한도에 맞춘 평균 비트레이트로
+    /// 처음부터 다시 굽는다. 실제로 쓴 방식을 돌려준다.
+    @discardableResult
     static func exportOverlay(_ comp: Composition, from a: Double, to b: Double,
-                              feed: OverlayFeed, bitrate: Int, meta: ExportMeta, to url: URL,
+                              feed: OverlayFeed, capBytes: Int?, meta: ExportMeta, to url: URL,
+                              onProgress: @escaping @Sendable (Double) -> Void) async throws -> VideoRate {
+        let first = VideoRate.quality(overlayQuality)
+        do {
+            try await encodeOverlay(comp, from: a, to: b, feed: feed, rate: first, byteLimit: capBytes,
+                                    meta: meta, to: url, onProgress: onProgress)
+            return first
+        } catch ExportError.overBudget {
+            let rate = VideoRate.bitrate(fallbackBitrate(durationSec: b - a, capBytes: capBytes ?? reportCapBytes))
+            onProgress(0)
+            try await encodeOverlay(comp, from: a, to: b, feed: feed, rate: rate, byteLimit: nil,
+                                    meta: meta, to: url, onProgress: onProgress)
+            return rate
+        }
+    }
+
+    /// 한 번 굽기. byteLimit 이 있으면 넘거나 넘을 게 뻔해지는 순간 멈추고 overBudget 을 던진다.
+    static func encodeOverlay(_ comp: Composition, from a: Double, to b: Double,
+                              feed: OverlayFeed, rate: VideoRate, byteLimit: Int?,
+                              meta: ExportMeta, to url: URL,
                               onProgress: @escaping @Sendable (Double) -> Void) async throws {
         guard let track = try await comp.asset.loadTracks(withMediaType: .video).first else {
             throw ExportError.noFrames
@@ -159,16 +185,21 @@ enum Exporter {
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         writer.metadata = metadata(meta)
+        // 키프레임 간격은 1초. 4초로 늘려도 같은 크기에서 화질이 1% 도 안 올라 탐색 정확도를 택했다.
+        var compression: [String: Any] = [
+            AVVideoMaxKeyFrameIntervalKey: max(1, Int(comp.frameRate.rounded())),
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            AVVideoAllowFrameReorderingKey: true,
+        ]
+        switch rate {
+        case .quality(let q): compression[AVVideoQualityKey] = q
+        case .bitrate(let b): compression[AVVideoAverageBitRateKey] = b
+        }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: bitrate,
-                AVVideoMaxKeyFrameIntervalKey: max(1, Int(comp.frameRate.rounded())),  // 1초마다 키프레임
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                AVVideoAllowFrameReorderingKey: true,
-            ],
+            AVVideoCompressionPropertiesKey: compression,
         ])
         input.expectsMediaDataInRealTime = false
         guard writer.canAdd(input) else {
@@ -228,7 +259,16 @@ enum Exporter {
                 try await stop(ExportError.failed(writer.error?.localizedDescription ?? "프레임을 쓰지 못했습니다."))
             }
             frames += 1
-            onProgress(min(0.98, (t - a) / span))
+            let done = (t - a) / span
+            onProgress(min(0.98, done))
+
+            // 1초에 한 번쯤 쓴 크기를 본다. 이미 넘었거나, 1/5 을 지나서 이 속도면 한참 넘을 때 멈춘다.
+            if let limit = byteLimit, frames % max(1, Int(comp.frameRate.rounded())) == 0 {
+                let written = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+                if written > limit || (done >= 0.2 && Double(written) / done > Double(limit) * 1.4) {
+                    try await stop(ExportError.overBudget)
+                }
+            }
         }
 
         if reader.status == .failed {
@@ -241,6 +281,11 @@ enum Exporter {
         if writer.status != .completed {
             try? FileManager.default.removeItem(at: url)
             throw ExportError.failed(writer.error?.localizedDescription ?? "저장을 끝내지 못했습니다.")
+        }
+        if let limit = byteLimit,
+           let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int, size > limit {
+            try? FileManager.default.removeItem(at: url)
+            throw ExportError.overBudget
         }
         onProgress(1)
     }

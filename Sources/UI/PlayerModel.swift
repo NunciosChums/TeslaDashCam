@@ -268,7 +268,7 @@ final class PlayerModel: ObservableObject {
     var rangeLength: Double { max(0, rangeB - rangeA) }
 
     var plan: ExportPlan {
-        guard let comp else { return ExportPlan(bitrate: nil, estimatedBytes: 0, warning: nil) }
+        guard let comp else { return ExportPlan(reencodes: false, estimatedBytes: 0...0, warning: nil) }
         return exportPlan(mode, durationSec: rangeLength,
                           sourceBytes: mode == .original ? comp.sourceBytes(rangeA, rangeB) : 0)
     }
@@ -576,7 +576,6 @@ final class PlayerModel: ObservableObject {
         let mode = self.mode
         let base = feed(for: range)
         let meta = meta(at: range.a)
-        let bitrate = plan.bitrate ?? maxBitrate
 
         exportProgress = 0
         status = Status(text: "준비 중…", kind: .normal)
@@ -600,12 +599,15 @@ final class PlayerModel: ObservableObject {
                         self.status = Status(text: "저장하는 중… \(Int(p * 100))%")
                     }
                 }
+                var squeezed: Int?          // 한도를 넘어 평균 비트레이트로 다시 구웠을 때 그 값
                 if mode == .original {
                     try await Exporter.exportOriginal(comp, from: range.a, to: range.b,
                                                       meta: meta, to: url, onProgress: tick)
                 } else {
-                    try await Exporter.exportOverlay(comp, from: range.a, to: range.b, feed: feed,
-                                                     bitrate: bitrate, meta: meta, to: url, onProgress: tick)
+                    let rate = try await Exporter.exportOverlay(comp, from: range.a, to: range.b, feed: feed,
+                                                                capBytes: reportCapBytes, meta: meta, to: url,
+                                                                onProgress: tick)
+                    if case .bitrate(let b) = rate { squeezed = b }
                 }
                 try Task.checkCancellation()
                 guard let self else { return }
@@ -613,7 +615,8 @@ final class PlayerModel: ObservableObject {
                 let over = bytes > reportCapBytes
                 self.status = Status(
                     text: "저장됨 — \(url.lastPathComponent) (\(String(format: "%.1f", Double(bytes) / 1e6)) MB)"
-                        + (over ? " · 130 MB를 넘습니다. 구간을 줄이세요." : ""),
+                        + (over ? " · 130 MB를 넘습니다. 구간을 줄이세요." : "")
+                        + (squeezed.map { " · 130 MB에 맞추느라 \($0 / 1_000_000) Mbps로 줄였습니다." } ?? ""),
                     kind: over ? .warning : .normal)
                 self.saved = url
             } catch is CancellationError {

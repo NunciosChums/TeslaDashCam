@@ -154,23 +154,51 @@ func address(in track: [AddressStamp], at t: Double) -> String? {
 
 /// 안전신문고가 받는 한 편 크기(약 130 MB)
 let reportCapBytes = 125_000_000
-/// 실제 클립으로 재어 본 값: 10 → 40 Mbps 로 올려도 SSIM 0.913 → 0.920 밖에 못 올랐다
+
+/// 오버레이를 입혀 다시 인코딩할 때의 H.264 품질 (AVVideoQualityKey).
+/// 원본(H.264 약 10.5 Mbps)에서 20초씩 재어 본 값: 고정 24 Mbps 와 화질이 같으면서
+/// 숲길 23.9 · 시내 11.6 · 밤 고속도로 6.6 Mbps 로 장면에 맞춰 비트를 쓴다.
+/// 고정 비트레이트는 쉬운 장면에 비트를 버리고, 12 Mbps 로 낮추면 어려운 장면이 뭉개졌다.
+let overlayQuality = 0.55
+/// 위 품질로 재어 본 비트레이트의 폭. 예상 크기를 보여 줄 때만 쓴다.
+let overlayQualityRates = 6_000_000...24_000_000
+/// 품질 기준으로 구운 것이 한도를 넘어 다시 구울 때 쓰는 평균 비트레이트의 위, 그리고 쓸 만한 아래
 let maxBitrate = 24_000_000
 let minGoodBitrate = 12_000_000
 
+/// 어떻게 압축할지
+enum VideoRate: Sendable, Equatable {
+    /// 장면에 맞춰 비트를 쓴다. 크기는 미리 알 수 없다.
+    case quality(Double)
+    /// 평균 비트레이트 고정
+    case bitrate(Int)
+}
+
+/// 한도 안에 들도록 맞춘 평균 비트레이트 (15% 는 여유)
+func fallbackBitrate(durationSec: Double, capBytes: Int = reportCapBytes) -> Int {
+    min(maxBitrate, Int(Double(capBytes) * 8 * 0.85 / max(durationSec, 0.1)))
+}
+
 struct ExportPlan: Sendable {
     enum Warning: Sendable { case exceedsCap, lowBitrate }
-    /// 원본 그대로 저장할 때는 nil (다시 인코딩하지 않는다)
-    var bitrate: Int?
-    var estimatedBytes: Int
+    /// 다시 인코딩하는가 (원본 그대로면 false)
+    var reencodes: Bool
+    /// 다시 인코딩하면 장면에 따라 크기가 달라서 폭으로 잡는다
+    var estimatedBytes: ClosedRange<Int>
     var warning: Warning?
 
     var warningText: String? {
         switch warning {
         case .exceedsCap: return "130 MB를 넘습니다. 구간을 줄이세요."
-        case .lowBitrate: return "구간이 길어 화질이 떨어집니다. 80초 이하를 권합니다."
+        case .lowBitrate: return "구간이 길어 화질이 떨어질 수 있습니다. 80초 이하를 권합니다."
         case nil: return nil
         }
+    }
+
+    /// "17–60 MB", 폭이 없으면 "60 MB"
+    var estimatedText: String {
+        let lo = estimatedBytes.lowerBound / 1_000_000, hi = estimatedBytes.upperBound / 1_000_000
+        return lo == hi ? "\(hi) MB" : "\(lo)–\(hi) MB"
     }
 }
 
@@ -182,13 +210,18 @@ enum ExportMode: String, CaseIterable, Sendable {
 func exportPlan(_ mode: ExportMode, durationSec: Double, sourceBytes: Int,
                 capBytes: Int = reportCapBytes) -> ExportPlan {
     if mode == .original {
-        return ExportPlan(bitrate: nil, estimatedBytes: sourceBytes,
+        return ExportPlan(reencodes: false, estimatedBytes: sourceBytes...sourceBytes,
                           warning: sourceBytes > capBytes ? .exceedsCap : nil)
     }
-    let bitrate = min(maxBitrate, Int(Double(capBytes) * 8 * 0.85 / max(durationSec, 0.1)))
-    return ExportPlan(bitrate: bitrate,
-                      estimatedBytes: Int(Double(bitrate) * durationSec / 8),
-                      warning: bitrate < minGoodBitrate ? .lowBitrate : nil)
+    // 품질 기준으로 굽다가 한도를 넘으면 한도에 맞춘 비트레이트로 다시 굽는다 (Exporter.exportOverlay)
+    let d = max(durationSec, 0.1)
+    let worst = Int(Double(overlayQualityRates.upperBound) * d / 8)
+    let hi = min(worst, capBytes)
+    let lo = min(Int(Double(overlayQualityRates.lowerBound) * d / 8), hi)
+    let mayFallBack = worst > capBytes
+    return ExportPlan(reencodes: true, estimatedBytes: lo...hi,
+                      warning: mayFallBack && fallbackBitrate(durationSec: d, capBytes: capBytes) < minGoodBitrate
+                          ? .lowBitrate : nil)
 }
 
 // MARK: - 글자 만들기

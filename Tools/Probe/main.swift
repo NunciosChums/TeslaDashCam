@@ -93,8 +93,7 @@ if let ev = clip.event?.timestamp {
 print("\n■ 내보내기 계획 (40초 구간)")
 for mode in ExportMode.allCases {
     let plan = exportPlan(mode, durationSec: 40, sourceBytes: comp.sourceBytes(0, 40))
-    print("  · \(mode.label): \(plan.estimatedBytes / 1_000_000) MB"
-          + (plan.bitrate.map { ", \($0 / 1_000_000) Mbps" } ?? "")
+    print("  · \(mode.label): \(plan.estimatedText)"
           + (plan.warningText.map { "  — " + $0 } ?? ""))
 }
 
@@ -182,21 +181,26 @@ print("  저장: \(stillURL.path)")
 if args.contains("--export") {
     for mode in ExportMode.allCases {
         let url = outDir.appendingPathComponent("export-\(mode.rawValue).mp4")
-        let plan = exportPlan(mode, durationSec: range.b - range.a,
-                              sourceBytes: comp.sourceBytes(range.a, range.b))
+        // --cap <MB> 로 한도를 낮춰 '넘으면 다시 굽기' 를 시험할 수 있다
+        let cap = args.firstIndex(of: "--cap").flatMap { args.count > $0 + 1 ? Int(args[$0 + 1]) : nil }
+            .map { $0 * 1_000_000 } ?? reportCapBytes
         let t = Date()
         do {
+            var how = ""
             if mode == .original {
                 try await Exporter.exportOriginal(comp, from: range.a, to: range.b, meta: meta, to: url,
                                                   onProgress: { _ in })
             } else {
-                try await Exporter.exportOverlay(comp, from: range.a, to: range.b, feed: feed,
-                                                 bitrate: plan.bitrate ?? 20_000_000, meta: meta, to: url,
-                                                 onProgress: { _ in })
+                switch try await Exporter.exportOverlay(comp, from: range.a, to: range.b, feed: feed,
+                                                        capBytes: cap, meta: meta, to: url, onProgress: { _ in }) {
+                case .quality(let q): how = ", 품질 \(q)"
+                case .bitrate(let b): how = ", 한도 \(cap / 1_000_000) MB 넘어 \(b / 1_000_000) Mbps 로 다시"
+                }
             }
-            let size = ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) / 1_000_000
+            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             print("\n■ 저장 — \(mode.label)")
-            print("  \(size) MB, \(String(format: "%.1f", Date().timeIntervalSince(t)))초")
+            print("  \(String(format: "%.1f", Double(bytes) / 1e6)) MB (\(String(format: "%.1f", Double(bytes) * 8 / (range.b - range.a) / 1e6)) Mbps)"
+                  + "\(how), \(String(format: "%.1f", Date().timeIntervalSince(t)))초")
             print("  \(url.path)")
             let saved = AVURLAsset(url: url)
             let d = try await saved.load(.duration)
