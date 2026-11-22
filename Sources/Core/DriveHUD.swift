@@ -2,11 +2,9 @@
 // 같은 짜임이다 (2025 홀리데이 업데이트):
 //
 //   ┌──────────────────────────────┐
-//   │ (D)          37          (◎) │   기어            핸들 (돌린 만큼 돈다)
+//   │ (D)          37          (◎) │   기어            핸들 (돌린 만큼 돈다, 오토스티어·FSD 면 파랑)
 //   │      ◀              ▶        │   방향지시등 (켜지면 초록)
-//   │ (브)         km/h        (가) │   브레이크 (밟으면 빨강)   가속 페달 (밟은 만큼 차오른다)
-//   ├──────────────────────────────┤
-//   │          오토스티어           │   오토파일럿 상태 (켜져 있을 때만)
+//   │ (브)         km/h        (가) │   브레이크 (밟으면 빨강)   가속 페달 (밟은 만큼 동그라미가 아래부터 차오른다)
 //   └──────────────────────────────┘
 //
 // 차량 화면은 깜빡이를 깜빡이지 않고 켜진 동안 계속 초록으로 보여 준다. 여기서도 그렇게 한다 —
@@ -24,13 +22,11 @@ extension Overlay {
 
     private static let hudWidth = 400.0
     private static let hudBody = 116.0
-    private static let hudStrip = 40.0
 
     /// 패널 크기. 다른 것과 겹치는지 따질 때 쓴다.
     static func driveSize(_ sei: SeiFrame, frameScale: Double, scale: Double) -> CGSize {
         let u = frameScale * scale
-        return CGSize(width: hudWidth * u,
-                      height: (hudBody + (sei.autopilotLabel == nil ? 0 : hudStrip)) * u)
+        return CGSize(width: hudWidth * u, height: hudBody * u)
     }
 
     static func drawDrive(_ sei: SeiFrame, width: Double, frameScale: Double, scale: Double) {
@@ -43,15 +39,6 @@ extension Overlay {
         let panel = NSBezierPath(roundedRect: panelRect, xRadius: 16 * u, yRadius: 16 * u)
         NSColor(white: 0.11, alpha: 0.82).setFill()
         panel.fill()
-        panel.addClip()
-
-        // 오토파일럿 띠 — 패널보다 한 단 어둡게
-        if let ap = sei.autopilotLabel {
-            NSColor(white: 0, alpha: 0.35).setFill()
-            CGRect(x: x0, y: y0 + hudBody * u, width: size.width, height: hudStrip * u).fill()
-            centered(ap, cx: x0 + size.width / 2, cy: y0 + (hudBody + hudStrip / 2) * u,
-                     attrs: attrs(24 * u, gearBlue, weight: .bold))
-        }
         NSGraphicsContext.restoreGraphicsState()
 
         let left = x0 + 46 * u, right = x0 + size.width - 46 * u
@@ -79,9 +66,9 @@ extension Overlay {
 
         // 오른쪽: 핸들, 가속 페달
         badge(cx: right, cy: top, u: u, fill: NSColor(white: 1, alpha: 0.14))
-        drawWheel(cx: right, cy: top, u: u, degrees: Double(sei.steeringAngle))
+        drawWheel(cx: right, cy: top, u: u, degrees: Double(sei.steeringAngle),
+                  color: sei.autosteering ? gearBlue : NSColor(white: 1, alpha: 0.9))
 
-        badge(cx: right, cy: bottom, u: u, fill: NSColor(white: 1, alpha: 0.14))
         drawAccelerator(cx: right, cy: bottom, u: u, level: sei.acceleratorFraction)
     }
 
@@ -142,46 +129,37 @@ extension Overlay {
         arm.stroke()
     }
 
-    /// 세로로 긴 페달. 밟은 만큼 아래부터 하얗게 차오르고, 둘레의 초록 고리도 그만큼 돈다.
+    /// 동그라미 안의 세로로 긴 페달. 밟은 만큼 동그라미가 아래부터 밝게 차오른다.
     private static func drawAccelerator(cx: Double, cy: Double, u: Double, level: Double) {
-        let rect = CGRect(x: cx - 6 * u, y: cy - 13 * u, width: 12 * u, height: 26 * u)
-        let pedal = NSBezierPath(roundedRect: rect, xRadius: 4 * u, yRadius: 4 * u)
-        NSColor(white: 1, alpha: 0.35).setFill()
-        pedal.fill()
+        let r = 22 * u
+        let disc = NSBezierPath(ovalIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+        NSColor(white: 1, alpha: 0.14).setFill()
+        disc.fill()
 
         if level > 0 {
             NSGraphicsContext.saveGraphicsState()
-            pedal.addClip()
-            NSColor.white.setFill()
-            CGRect(x: rect.minX, y: rect.maxY - rect.height * level,
-                   width: rect.width, height: rect.height * level).fill()
+            disc.addClip()
+            NSColor(white: 1, alpha: 0.42).setFill()
+            CGRect(x: cx - r, y: cy + r - r * 2 * level, width: r * 2, height: r * 2 * level).fill()
             NSGraphicsContext.restoreGraphicsState()
-
-            // 12시에서 시계 방향으로. 뒤집힌 문맥이라 clockwise: false 가 화면에서 시계 방향이다.
-            let ring = NSBezierPath()
-            ring.appendArc(withCenter: CGPoint(x: cx, y: cy), radius: 20 * u,
-                           startAngle: -90, endAngle: -90 + 360 * level, clockwise: false)
-            ring.lineWidth = 3.5 * u
-            ring.lineCapStyle = .round
-            signalGreen.setStroke()
-            ring.stroke()
         }
 
-        NSColor(white: 1, alpha: 0.85).setStroke()
-        pedal.lineWidth = 1.5 * u
-        pedal.stroke()
+        let rect = CGRect(x: cx - 6 * u, y: cy - 13 * u, width: 12 * u, height: 26 * u)
+        let pedal = NSBezierPath(roundedRect: rect, xRadius: 4 * u, yRadius: 4 * u)
+        NSColor(white: 1, alpha: 0.9).setFill()
+        pedal.fill()
     }
 
     /// 핸들 그림을 실제로 돌린 각도만큼 돌린다. 음수가 왼쪽(화면에서 반시계).
-    private static func drawWheel(cx: Double, cy: Double, u: Double, degrees: Double) {
+    private static func drawWheel(cx: Double, cy: Double, u: Double, degrees: Double, color: NSColor) {
         guard let cg = NSGraphicsContext.current?.cgContext else { return }
         cg.saveGState()
         cg.translateBy(x: cx, y: cy)
         cg.rotate(by: degrees * .pi / 180)          // y 가 아래로 가므로 양수가 화면에서 시계 방향
 
         let r = 13 * u, hub = 4 * u
-        NSColor(white: 1, alpha: 0.9).setStroke()
-        NSColor(white: 1, alpha: 0.9).setFill()
+        color.setStroke()
+        color.setFill()
         let ring = NSBezierPath(ovalIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
         ring.lineWidth = 3 * u
         ring.stroke()

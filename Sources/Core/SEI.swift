@@ -38,6 +38,9 @@ struct SeiFrame: Sendable, Equatable {
     /// (실제 클립 다섯 편에서 0…44 가 나왔다).
     var acceleratorFraction: Double { min(1, max(0, Double(acceleratorPedal) / 100)) }
 
+    /// 차가 핸들을 잡고 있는가 (FSD 나 오토스티어). TACC 는 속도만 맞추므로 아니다.
+    var autosteering: Bool { autopilot == 1 || autopilot == 2 }
+
     /// 오토파일럿 상태 (dashcam.proto 의 AutopilotState). 꺼져 있으면 nil.
     var autopilotLabel: String? {
         switch autopilot {
