@@ -2,7 +2,8 @@
 // 화면에서 본 그대로 저장된다.
 //
 // 기본 크기에서는 모든 것이 화면 위쪽 15 % / 아래쪽 35 % 안에 머문다.
-// 다른 차의 번호판이 있는 가운데는 가리지 않는다.
+// 다른 차의 번호판이 있는 가운데는 가리지 않는다. 위쪽 가운데의 주행 정보(차량 화면과 같은
+// 기어·페달·깜빡이·핸들 표시)는 `DriveHUD.swift` 가 그린다.
 //
 // 좌표계는 왼쪽 위가 (0, 0) 이고 y 는 아래로 간다(웹 canvas 와 같게). 부르는 쪽이
 // 뒤집힌 NSGraphicsContext 를 깔아 두어야 한다 — `Overlay.render` 가 그 일을 해 준다.
@@ -14,14 +15,35 @@ import AppKit
 struct OverlayOptions: Codable, Equatable, Sendable {
     var timestamp = true
     var speed = true
+    var drive = true
     var map = true
     var location = true
     var plate = true
     var textScale = 1.0
     var mapScale = 1.0
     var plateScale = 1.0
+    var driveScale = 1.0
 
     private static let key = "dashcam.overlay"
+
+    init() {}
+
+    /// 예전에 저장된 설정에 없는 항목은 기본값으로 둔다. (자동 생성된 디코더는 하나라도 빠지면
+    /// 통째로 실패해서, 항목을 늘릴 때마다 사용자가 맞춰 둔 설정이 날아간다.)
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = OverlayOptions()
+        timestamp = try c.decodeIfPresent(Bool.self, forKey: .timestamp) ?? d.timestamp
+        speed = try c.decodeIfPresent(Bool.self, forKey: .speed) ?? d.speed
+        drive = try c.decodeIfPresent(Bool.self, forKey: .drive) ?? d.drive
+        map = try c.decodeIfPresent(Bool.self, forKey: .map) ?? d.map
+        location = try c.decodeIfPresent(Bool.self, forKey: .location) ?? d.location
+        plate = try c.decodeIfPresent(Bool.self, forKey: .plate) ?? d.plate
+        textScale = try c.decodeIfPresent(Double.self, forKey: .textScale) ?? d.textScale
+        mapScale = try c.decodeIfPresent(Double.self, forKey: .mapScale) ?? d.mapScale
+        plateScale = try c.decodeIfPresent(Double.self, forKey: .plateScale) ?? d.plateScale
+        driveScale = try c.decodeIfPresent(Double.self, forKey: .driveScale) ?? d.driveScale
+    }
 
     static func load() -> OverlayOptions {
         guard let data = UserDefaults.standard.data(forKey: key),
@@ -34,17 +56,25 @@ struct OverlayOptions: Codable, Equatable, Sendable {
         UserDefaults.standard.set(data, forKey: Self.key)
     }
 
-    /// 켜고 끄는 다섯 가지. UI 가 이 목록으로 단추를 만든다.
+    /// 켜고 끄는 것들. UI 가 이 목록으로 단추를 만든다.
     enum Toggle: String, CaseIterable, Identifiable {
-        case timestamp, speed, map, location, plate
+        case timestamp, speed, drive, map, location, plate
         var id: String { rawValue }
         var label: String {
             switch self {
             case .timestamp: return "시각"
             case .speed: return "속도"
+            case .drive: return "주행 정보"
             case .map: return "지도"
             case .location: return "위치"
             case .plate: return "번호판"
+            }
+        }
+        var help: String {
+            switch self {
+            case .speed: return "왼쪽 위에 속도만 적습니다. 주행 정보를 켜 두면 그 안에 속도가 들어갑니다."
+            case .drive: return "차량 화면처럼 위쪽 가운데에 기어·브레이크·가속 페달·방향지시등·핸들·오토파일럿을 보여 줍니다."
+            default: return label
             }
         }
     }
@@ -54,6 +84,7 @@ struct OverlayOptions: Codable, Equatable, Sendable {
             switch toggle {
             case .timestamp: return timestamp
             case .speed: return speed
+            case .drive: return drive
             case .map: return map
             case .location: return location
             case .plate: return plate
@@ -63,6 +94,7 @@ struct OverlayOptions: Codable, Equatable, Sendable {
             switch toggle {
             case .timestamp: timestamp = newValue
             case .speed: speed = newValue
+            case .drive: drive = newValue
             case .map: map = newValue
             case .location: location = newValue
             case .plate: plate = newValue
@@ -71,11 +103,12 @@ struct OverlayOptions: Codable, Equatable, Sendable {
     }
 
     enum Scale: String, CaseIterable, Identifiable {
-        case text, map, plate
+        case text, drive, map, plate
         var id: String { rawValue }
         var label: String {
             switch self {
             case .text: return "글자"
+            case .drive: return "주행"
             case .map: return "지도"
             case .plate: return "번호판"
             }
@@ -86,6 +119,7 @@ struct OverlayOptions: Codable, Equatable, Sendable {
         get {
             switch scale {
             case .text: return textScale
+            case .drive: return driveScale
             case .map: return mapScale
             case .plate: return plateScale
             }
@@ -93,6 +127,7 @@ struct OverlayOptions: Codable, Equatable, Sendable {
         set {
             switch scale {
             case .text: textScale = newValue
+            case .drive: driveScale = newValue
             case .map: mapScale = newValue
             case .plate: plateScale = newValue
             }
@@ -124,7 +159,7 @@ enum Overlay {
     static let amber = NSColor(srgbRed: 1, green: 0.839, blue: 0.039, alpha: 1)
     static let blue = NSColor(srgbRed: 0.039, green: 0.518, blue: 1, alpha: 1)
 
-    private static func attrs(_ size: Double, _ color: NSColor,
+    static func attrs(_ size: Double, _ color: NSColor,
                               weight: NSFont.Weight = .bold) -> [NSAttributedString.Key: Any] {
         [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]
     }
@@ -189,7 +224,10 @@ enum Overlay {
         if o.timestamp, let wall = state.wallTime {
             y = label(stamp(wall), x: pad, y: y, s: ts) + 8 * ts
         }
-        if o.speed, let sei = state.sei {
+        // 주행 정보 패널에 속도가 들어 있으므로, 그게 보이는 동안에는 속도를 따로 적지 않는다
+        if o.drive, let sei = state.sei {
+            drawDrive(sei, width: width, frameScale: s, scale: o.driveScale)
+        } else if o.speed, let sei = state.sei {
             label(speedText(sei.speedMps), x: pad, y: y, s: ts)
         }
 

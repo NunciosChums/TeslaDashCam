@@ -70,11 +70,12 @@ if tele.isEmpty {
     print("  좌표 있는 프레임 \(located)개 (\(located * 100 / max(1, tele.frames.count))%)")
     for t in stride(from: 0.0, through: min(tele.times.last ?? 0, 240), by: 60) {
         guard let f = tele.frame(at: t) else { print("  · \(Int(t))초: 없음"); continue }
-        print(String(format: "  · %3d초: %@  %@  기어 %@  방위 %5.1f°  핸들 %6.1f°  %@%@%@",
+        print(String(format: "  · %3d초: %@  %@  기어 %@  방위 %5.1f°  핸들 %6.1f°  가속 %3d%%  %@%@%@%@",
                      Int(t), speedText(f.speedMps),
                      f.hasLocation ? coordText(f.latitude, f.longitude) : "좌표 없음",
-                     f.gearLabel, f.heading, Double(f.steeringAngle),
-                     f.brake ? "제동 " : "", f.blinkerLeft ? "◀ " : "", f.blinkerRight ? "▶" : ""))
+                     f.gearLabel, f.heading, Double(f.steeringAngle), Int(f.acceleratorFraction * 100),
+                     f.brake ? "제동 " : "", f.blinkerLeft ? "◀ " : "", f.blinkerRight ? "▶ " : "",
+                     f.autopilotLabel ?? ""))
     }
     let route = tele.route(0, comp.timeline.duration)
     print("  주행 경로 \(route.count)점, 1초 표본 \(driveSamples(tele, 0, comp.timeline.duration).count)개")

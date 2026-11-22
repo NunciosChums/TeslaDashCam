@@ -38,6 +38,9 @@ struct SidePanel: View {
                         .toggleStyle(.button)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        // 주행 정보 패널이 속도를 같이 보여 주므로 그동안은 따로 켤 일이 없다
+                        .disabled(toggle == .speed && model.options.drive)
+                        .help(toggle.help)
                 }
             }
             DisclosureGroup("크기", isExpanded: $showsSizes) {
@@ -58,6 +61,7 @@ struct SidePanel: View {
                         Spacer()
                         Button("기본값") {
                             model.options.textScale = 1
+                            model.options.driveScale = 1
                             model.options.mapScale = 1
                             model.options.plateScale = 1
                         }

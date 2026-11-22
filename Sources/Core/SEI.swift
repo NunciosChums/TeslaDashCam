@@ -17,6 +17,7 @@ struct SeiFrame: Sendable, Equatable {
     var frameSeqNo = 0
     var speedMps: Float = 0
     var acceleratorPedal: Float = 0
+    /// 핸들을 돌린 각도(도). 음수가 왼쪽이다 — 음수일 때 방위가 줄어드는 것으로 확인했다.
     var steeringAngle: Float = 0
     var blinkerLeft = false
     var blinkerRight = false
@@ -32,6 +33,20 @@ struct SeiFrame: Sendable, Equatable {
     }
 
     var gearLabel: String { gears.indices.contains(gear) ? gears[gear] : "P" }
+
+    /// 가속 페달을 밟은 정도 0…1. 이름은 'position' 이지만 차는 0…100 (%) 으로 적는다
+    /// (실제 클립 다섯 편에서 0…44 가 나왔다).
+    var acceleratorFraction: Double { min(1, max(0, Double(acceleratorPedal) / 100)) }
+
+    /// 오토파일럿 상태 (dashcam.proto 의 AutopilotState). 꺼져 있으면 nil.
+    var autopilotLabel: String? {
+        switch autopilot {
+        case 1: return "FSD (감독형)"
+        case 2: return "오토스티어"
+        case 3: return "TACC"
+        default: return nil
+        }
+    }
 }
 
 extension Optional where Wrapped == SeiFrame {
