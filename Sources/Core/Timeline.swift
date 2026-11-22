@@ -74,6 +74,27 @@ struct Telemetry: Sendable {
         return out
     }
 
+    /// a~b 사이에서 `step` 초마다 한 점씩 찍은 좌표(시간 순). 지도 조각을 미리 받을 자리를 고를 때 쓴다.
+    func positions(_ a: Double, _ b: Double, every step: Double = 1) -> [Coordinate] {
+        let lo = min(a, b), hi = max(a, b)
+        var i = 0, j = times.count
+        while i < j {                                        // lo 이상인 첫 프레임
+            let m = (i + j) / 2
+            if times[m] < lo { i = m + 1 } else { j = m }
+        }
+        var out: [Coordinate] = []
+        var next = lo
+        while i < times.count, times[i] <= hi {
+            let f = frames[i]
+            if times[i] >= next, f.hasLocation {
+                out.append(Coordinate(latitude: f.latitude, longitude: f.longitude))
+                next = times[i] + step
+            }
+            i += 1
+        }
+        return out
+    }
+
     /// t 이후 5초 안에서 처음 잡힌 좌표. 파일 메타데이터에 넣을 위치로 쓴다.
     func fix(after t: Double) -> SeiFrame? {
         for i in times.indices {

@@ -113,30 +113,36 @@ let clipB = comp.timeline.clipSeconds(range.b, origin: clip.start)
 
 // ---------- 7. 지도 (MKMapSnapshotter) ----------
 
-let route = tele.route(clipA, clipB)
-print("\n■ 지도")
-print("  경로 \(route.count)점")
-let map = await MapMaker.make(route: route)
-if let map {
-    print("  그림 \(Int(map.image.size.width))×\(Int(map.image.size.height)) 포인트")
-    // 좌표 → 그림 좌표 방향. 경로가 거의 동서 방향이어도 알 수 있도록
-    // 지도 가운데에서 일부러 멀리 떨어진 네 점을 찍어 본다.
-    if let r = MapMaker.region(for: route) {
-        let dy = r.span.latitudeDelta / 4, dx = r.span.longitudeDelta / 4
-        let north = map.project(r.center.latitude + dy, r.center.longitude)
-        let south = map.project(r.center.latitude - dy, r.center.longitude)
-        let west = map.project(r.center.latitude, r.center.longitude - dx)
-        let east = map.project(r.center.latitude, r.center.longitude + dx)
-        print(String(format: "  북 y %.1f / 남 y %.1f  →  %@", north.y, south.y,
-                     north.y < south.y ? "북쪽이 위 (맞음)" : "⚠︎ 위아래 뒤집힘"))
-        print(String(format: "  서 x %.1f / 동 x %.1f  →  %@", west.x, east.x,
-                     west.x < east.x ? "동쪽이 오른쪽 (맞음)" : "⚠︎ 좌우 뒤집힘"))
-    }
-    if let tiff = map.image.tiffRepresentation,
+let route = MapMaker.thinned(tele.route(0, .greatestFiniteMagnitude))
+let centers = MapMaker.plan(along: tele.positions(clipA, clipB), having: [])
+print("\n■ 지도 (영상을 따라가는 조각)")
+print("  클립 경로 \(route.count)점, 구간에 필요한 조각 \(centers.count)장")
+let tMap = Date()
+let tiles = await MapMaker.tiles(centers: centers, route: route)
+let map: MapTrack? = tiles.isEmpty ? nil : MapTrack(route: route, tiles: tiles)
+if let first = tiles.first {
+    print(String(format: "  %d장 받음, %.1f초 걸림", tiles.count, Date().timeIntervalSince(tMap)))
+    print(String(format: "  그림 %d×%d 포인트, 1 m = %.3f 포인트 (창 %.0f m)",
+                 Int(first.image.size.width), Int(first.image.size.height), first.pointsPerMeter, MapMaker.view))
+    // 좌표 → 그림 좌표 방향. 조각 가운데에서 일부러 멀리 떨어진 네 점을 찍어 본다.
+    let c = first.center, d = MapMaker.cover / 4 / MapMaker.metersPerDegree
+    let north = first.project(c.latitude + d, c.longitude)
+    let south = first.project(c.latitude - d, c.longitude)
+    let west = first.project(c.latitude, c.longitude - d)
+    let east = first.project(c.latitude, c.longitude + d)
+    print(String(format: "  북 y %.1f / 남 y %.1f  →  %@", north.y, south.y,
+                 north.y < south.y ? "북쪽이 위 (맞음)" : "⚠︎ 위아래 뒤집힘"))
+    print(String(format: "  서 x %.1f / 동 x %.1f  →  %@", west.x, east.x,
+                 west.x < east.x ? "동쪽이 오른쪽 (맞음)" : "⚠︎ 좌우 뒤집힘"))
+    let uncovered = tele.positions(clipA, clipB).filter { !map!.covers($0) }.count
+    print("  구간 안에서 조각 밖으로 나가는 자리: \(uncovered)곳" + (uncovered == 0 ? " (맞음)" : " ⚠︎"))
+    if let tiff = first.image.tiffRepresentation,
        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
         try png.write(to: outDir.appendingPathComponent("map.png"))
         print("  저장: \(outDir.appendingPathComponent("map.png").path)")
     }
+} else if centers.isEmpty {
+    print("  구간에 좌표가 없습니다")
 } else {
     print("  ⚠︎ 지도를 받지 못했습니다 (네트워크?)")
 }

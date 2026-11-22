@@ -17,14 +17,15 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var isLoading = true
 
     /// 합성 시간(초) 기준 재생 위치
-    @Published var position: Double = 0
+    @Published var position: Double = 0 { didSet { followMap() } }
     @Published var rangeA: Double = 0
     @Published var rangeB: Double = 0
     @Published private(set) var eventTime: Double?
     @Published private(set) var isPlaying = false
 
     @Published private(set) var telemetry = Telemetry()
-    @Published private(set) var map: MapBackdrop?
+    /// 영상을 따라가는 지도. 지도 표시가 꺼져 있거나 텔레메트리가 없으면 nil.
+    @Published private(set) var map: MapTrack?
     @Published private(set) var addressTrack: [AddressStamp] = []
     @Published private(set) var addressState: AddressState = .idle
 
@@ -61,6 +62,9 @@ final class PlayerModel: ObservableObject {
     private var timeObserver: Any?
     private var rateObserver: NSKeyValueObservation?
     private var contextTask: Task<Void, Never>?
+    private var mapTask: Task<Void, Never>?
+    /// 지도 조각이 모자란지 마지막으로 본 자리(클립 초). 1초 넘게 움직였을 때만 다시 본다.
+    private var mapCheckedAt = -Double.infinity
     private var exportTask: Task<Void, Never>?
 
     init(clip: Clip, app: AppModel) {
@@ -84,6 +88,7 @@ final class PlayerModel: ObservableObject {
 
     func close() {
         contextTask?.cancel()
+        mapTask?.cancel()
         exportTask?.cancel()
         plateTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
@@ -241,7 +246,8 @@ final class PlayerModel: ObservableObject {
 
     // MARK: 지도·주소
 
-    /// 구간이 바뀔 때마다 지도와 주소를 다시 맞춘다. 잇따라 바뀌면 마지막 것만 한다.
+    /// 구간이 바뀔 때마다 주소를 다시 맞춘다. 잇따라 바뀌면 마지막 것만 한다.
+    /// 지도는 구간과 상관없이 재생 머리를 따라가므로(`followMap`) 여기서는 켜고 끄기만 한다.
     private func refreshContext() {
         contextTask?.cancel()
         guard let comp, !telemetry.isEmpty else { return }
@@ -252,32 +258,82 @@ final class PlayerModel: ObservableObject {
         let wantAddress = options.location
         let street = clip.event?.street
 
-        if !wantMap { map = nil }
+        if wantMap {
+            if map == nil {
+                map = MapTrack(route: MapMaker.thinned(telemetry.route(0, .greatestFiniteMagnitude)))
+            }
+            followMap(force: true)
+        } else {
+            mapTask?.cancel()
+            mapTask = nil
+            map = nil
+        }
         if !wantAddress { addressTrack = []; addressState = .idle }
-        guard wantMap || wantAddress else { return }
-        if wantAddress, addressTrack.isEmpty { addressState = .loading }
+        guard wantAddress else { return }
+        if addressTrack.isEmpty { addressState = .loading }
 
         contextTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, let self else { return }
 
-            if wantMap {
-                let route = telemetry.route(clipA, clipB)
-                let backdrop = await MapMaker.make(route: route)
-                guard !Task.isCancelled else { return }
-                self.map = backdrop
-            }
-            if wantAddress {
-                // 구간과 재생 머리를 함께 덮되, 너무 길면(긴 클립) 4분으로 끊는다
-                var lo = min(clipA, here) - 15, hi = max(clipB, here) + 15
-                if hi - lo > 240 { lo = clipA - 15; hi = clipB + 15 }
-                let samples = driveSamples(telemetry, lo, hi)
-                let track = await AddressFinder.shared.track(for: samples, street: street)
-                guard !Task.isCancelled else { return }
-                self.addressTrack = track ?? []
-                self.addressState = track == nil ? .failed : .ready
-            }
+            // 구간과 재생 머리를 함께 덮되, 너무 길면(긴 클립) 4분으로 끊는다
+            var lo = min(clipA, here) - 15, hi = max(clipB, here) + 15
+            if hi - lo > 240 { lo = clipA - 15; hi = clipB + 15 }
+            let samples = driveSamples(telemetry, lo, hi)
+            let track = await AddressFinder.shared.track(for: samples, street: street)
+            guard !Task.isCancelled else { return }
+            self.addressTrack = track ?? []
+            self.addressState = track == nil ? .failed : .ready
         }
+    }
+
+    /// 지도 조각 하나가 그림으로 십여 MB 라 재생 머리 가까운 것만 이만큼 남긴다
+    private static let maxMapTiles = 12
+
+    /// 재생 머리 둘레(뒤 5초 ~ 앞 30초)를 덮는 지도 조각이 모자라면 받아 온다.
+    private func followMap(force: Bool = false) {
+        guard options.map, mapTask == nil, let comp, let track = map else { return }
+        let here = comp.timeline.clipSeconds(position, origin: clip.start)
+        guard force || abs(here - mapCheckedAt) >= 1 else { return }
+        mapCheckedAt = here
+        let centers = MapMaker.plan(along: telemetry.positions(here - 5, here + 30), having: track.tiles)
+        guard !centers.isEmpty else { return }
+
+        mapTask = Task { [weak self] in
+            var failed = false
+            for c in centers {
+                guard let route = self?.map?.route, !Task.isCancelled else { return }
+                guard let tile = await MapMaker.tile(center: c, route: route) else { failed = true; break }
+                guard !Task.isCancelled else { return }
+                self?.keep(tile)
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.mapTask = nil
+            // 받는 사이 재생 머리가 더 갔을 수 있다. 못 받았으면 1초 더 움직인 뒤에 다시 해 본다.
+            if !failed { self.followMap(force: true) }
+        }
+    }
+
+    private func keep(_ tile: MapTile) {
+        guard var track = map else { return }
+        track.tiles.append(tile)
+        if track.tiles.count > Self.maxMapTiles {
+            let here = currentCoordinate ?? tile.center
+            track.tiles.sort { MapMaker.distance($0.center, here) < MapMaker.distance($1.center, here) }
+            track.tiles.removeLast(track.tiles.count - Self.maxMapTiles)
+        }
+        map = track
+    }
+
+    /// 내보낼 구간을 덮는 지도. 모자란 조각은 받아서 보탠다.
+    /// 재생용 보관함과 따로 들고 가므로, 저장하는 동안 재생 머리를 옮겨도 조각이 빠지지 않는다.
+    private func mapForExport(_ a: Double, _ b: Double) async -> MapTrack? {
+        guard let comp, var track = map else { return nil }
+        let clipA = comp.timeline.clipSeconds(a, origin: clip.start)
+        let clipB = comp.timeline.clipSeconds(b, origin: clip.start)
+        let centers = MapMaker.plan(along: telemetry.positions(clipA - 1, clipB + 1), having: track.tiles)
+        track.tiles += await MapMaker.tiles(centers: centers, route: track.route)
+        return track
     }
 
     // MARK: 오버레이
@@ -429,14 +485,20 @@ final class PlayerModel: ObservableObject {
         guard let url = destination(name, type: .mpeg4Movie) else { return }
 
         let mode = self.mode
-        let feed = feed(for: range)
+        let base = feed(for: range)
         let meta = meta(at: range.a)
         let bitrate = plan.bitrate ?? maxBitrate
 
         exportProgress = 0
         status = Status(text: "준비 중…", kind: .normal)
         exportTask = Task { [weak self] in
+            var feed = base
             do {
+                if mode != .original, feed.options.map, let self {
+                    self.status = Status(text: "지도 받는 중…")
+                    feed.map = await self.mapForExport(range.a, range.b)
+                    try Task.checkCancellation()
+                }
                 let tick: @Sendable (Double) -> Void = { p in
                     Task { @MainActor in
                         guard let self else { return }
@@ -477,11 +539,15 @@ final class PlayerModel: ObservableObject {
         let at = position
         let name = "dashcam_\(fileStamp(comp.timeline.wallTime(at))).jpg"
         guard let url = destination(name, type: .jpeg) else { return }
-        let feed = mode == .original ? nil : feed(for: (rangeA, rangeB))
+        let base = mode == .original ? nil : feed(for: (rangeA, rangeB))
         let meta = meta(at: at)
 
         Task { [weak self] in
+            var feed = base
             do {
+                if feed?.options.map == true, let self {
+                    feed?.map = await self.mapForExport(at, at)
+                }
                 try await Exporter.still(comp, at: at, feed: feed, meta: meta, to: url)
                 self?.status = Status(text: "정지 화면 저장됨 — \(url.lastPathComponent)")
                 self?.saved = url

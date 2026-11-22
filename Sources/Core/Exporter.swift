@@ -54,7 +54,7 @@ struct OverlayFeed {
     var clipStart: Date
     var telemetry: Telemetry
     var options: OverlayOptions
-    var map: MapBackdrop?
+    var map: MapTrack?
     var addressTrack: [AddressStamp]
     /// 사람이 직접 적은 주소. 있으면 지오코더가 찾은 것 대신 이것을 쓴다.
     var addressOverride: String?

@@ -147,7 +147,7 @@ struct OverlayState {
     var wallTime: Date?
     var sei: SeiFrame?
     var options: OverlayOptions
-    var map: MapBackdrop?
+    var map: MapTrack?
     var address: String?
     var note: String = ""
     var plate: PlateOverlay?
@@ -232,9 +232,10 @@ enum Overlay {
         }
 
         var mapLeft = width - pad
-        if o.map, let map = state.map, let sei = state.sei, sei.hasLocation {
+        if o.map, let sei = state.sei, sei.hasLocation,
+           let tile = state.map?.tile(near: Coordinate(latitude: sei.latitude, longitude: sei.longitude)) {
             let side = min(340 * s * o.mapScale, height - 48 * s)
-            drawMap(map, sei: sei, x: width - pad - side, y: height - pad - side, side: side, s: s)
+            drawMap(tile, sei: sei, x: width - pad - side, y: height - pad - side, side: side, s: s)
             mapLeft -= side + 12 * s
         }
 
@@ -268,22 +269,49 @@ enum Overlay {
 
     // MARK: 지도
 
-    private static func drawMap(_ map: MapBackdrop, sei: SeiFrame,
+    /// 지금 자리를 가운데 두고 조각에서 `MapMaker.view` 미터 네모를 잘라 그린다.
+    private static func drawMap(_ tile: MapTile, sei: SeiFrame,
                                 x: Double, y: Double, side: Double, s: Double) {
-        let k = side / map.side
-        func place(_ p: CGPoint) -> CGPoint { CGPoint(x: x + p.x * k, y: y + p.y * k) }
+        let here = tile.project(sei.latitude, sei.longitude)
+        let k = side / (MapMaker.view * tile.pointsPerMeter)
+        let c = CGPoint(x: x + side / 2, y: y + side / 2)
+        func place(_ p: CGPoint) -> CGPoint { CGPoint(x: c.x + (p.x - here.x) * k, y: c.y + (p.y - here.y) * k) }
+        let box = CGRect(x: x, y: y, width: side, height: side)
 
         NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(roundedRect: CGRect(x: x, y: y, width: side, height: side),
-                     xRadius: 12 * s, yRadius: 12 * s).addClip()
-        drawImage(map.image, in: CGRect(x: x, y: y, width: side, height: side), alpha: 0.92)
+        NSBezierPath(roundedRect: box, xRadius: 12 * s, yRadius: 12 * s).addClip()
 
-        if map.routePoints.count > 1 {
-            let path = NSBezierPath()
-            for (i, p) in map.routePoints.enumerated() {
-                let q = place(p)
-                if i == 0 { path.move(to: q) } else { path.line(to: q) }
+        // 새 조각을 받는 사이 창 일부가 조각 밖으로 나가면 그 자리는 어두운 바탕으로 둔다.
+        // 바탕과 지도를 한 겹으로 묶어 투명도를 한 번만 준다.
+        if let cg = NSGraphicsContext.current?.cgContext {
+            cg.saveGState()
+            cg.setAlpha(0.92)
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1).setFill()
+            box.fill()
+            let origin = place(.zero)
+            drawImage(tile.image, in: CGRect(x: origin.x, y: origin.y,
+                                             width: tile.side * k, height: tile.side * k))
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+        }
+
+        // 클립 전체 경로 중 창 둘레에 걸치는 마디만 잇는다
+        let near = box.insetBy(dx: -side, dy: -side)
+        let path = NSBezierPath()
+        var prev: CGPoint?
+        var prevIn = false
+        for p in tile.routePoints {
+            let q = place(p)
+            let inside = near.contains(q)
+            if let prev, inside || prevIn {
+                if path.isEmpty || path.currentPoint != prev { path.move(to: prev) }
+                path.line(to: q)
             }
+            prev = q
+            prevIn = inside
+        }
+        if !path.isEmpty {
             path.lineWidth = 4 * s
             path.lineJoinStyle = .round
             path.lineCapStyle = .round
@@ -292,7 +320,6 @@ enum Overlay {
         }
 
         // 지금 자리와 바라보는 쪽 (방위는 북쪽부터 시계 방향)
-        let c = place(map.project(sei.latitude, sei.longitude))
         let r = 9 * s, a = (sei.heading - 90) * .pi / 180
         let wedge = NSBezierPath()
         wedge.move(to: CGPoint(x: c.x + cos(a) * r * 2.4, y: c.y + sin(a) * r * 2.4))
