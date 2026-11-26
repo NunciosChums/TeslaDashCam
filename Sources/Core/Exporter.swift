@@ -7,6 +7,8 @@
 // AVAssetReader/AVAssetWriter 가 들어가고, 인코딩은 VideoToolbox 가 하드웨어로 한다.
 //
 // 저장 형식은 둘 다 mp4 이고, 촬영 시각과 좌표를 메타데이터로 심는다.
+// 파일 자체의 생성·수정 날짜도 촬영 시각으로 맞춘다. 안전신문고 같은 신고 사이트는
+// 올린 파일의 날짜(브라우저가 읽는 수정 날짜)로 발생 일시를 미리 채워 주기 때문이다.
 
 import AVFoundation
 import AppKit
@@ -109,7 +111,9 @@ enum Exporter {
         await session.export()
         try Task.checkCancellation()
         switch session.status {
-        case .completed: onProgress(1)
+        case .completed:
+            stampFileDates(url, meta.date)
+            onProgress(1)
         case .cancelled: throw ExportError.cancelled
         default: throw ExportError.failed(session.error?.localizedDescription ?? "원본을 복사하지 못했습니다.")
         }
@@ -287,7 +291,16 @@ enum Exporter {
             try? FileManager.default.removeItem(at: url)
             throw ExportError.overBudget
         }
+        stampFileDates(url, meta.date)
         onProgress(1)
+    }
+
+    /// 파일의 생성·수정 날짜를 촬영 시각으로. 화면에 찍힌 시각(초 단위)과 똑같도록 초 아래는 버린다.
+    /// 날짜를 못 바꿔도 파일은 멀쩡하니 저장 자체를 실패로 만들지 않는다.
+    static func stampFileDates(_ url: URL, _ date: Date) {
+        let whole = Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
+        try? FileManager.default.setAttributes([.creationDate: whole, .modificationDate: whole],
+                                               ofItemAtPath: url.path)
     }
 
     // MARK: - 정지 화면
@@ -328,6 +341,7 @@ enum Exporter {
         }
         CGImageDestinationAddImage(dest, out, exifProperties(meta) as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { throw ExportError.failed("그림을 저장하지 못했습니다.") }
+        stampFileDates(url, meta.date)
     }
 
     private static func exifProperties(_ meta: ExportMeta) -> [CFString: Any] {
