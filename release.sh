@@ -122,7 +122,7 @@ for old in $(git ls-remote --tags origin | sed -n 's|.*refs/tags/\([^^]*\)$|\1|p
   echo "▸ 남은 태그 삭제: $old"
   git push -q origin ":refs/tags/$old"
 done
-git tag -l | grep -vx "$TAG" | xargs -r git tag -d >/dev/null
+{ git tag -l | grep -vx "$TAG" || true; } | xargs -r git tag -d >/dev/null
 find build/release -name 'TeslaDashCam-*.zip' ! -name "TeslaDashCam-$TAG.zip" -delete
 
 echo "✓ $TAG 릴리스 완료: $(gh release view "$TAG" --json url -q .url)"
