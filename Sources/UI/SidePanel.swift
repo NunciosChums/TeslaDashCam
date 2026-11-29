@@ -248,10 +248,10 @@ struct SidePanel: View {
             }
 
             HStack {
-                Button("영상 저장…") { model.saveVideo() }
+                Button("영상 저장") { model.saveVideo() }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.isExporting || model.comp == nil)
-                Button("정지 화면…") { model.saveStill() }
+                Button("정지 화면") { model.saveStill() }
                     .disabled(model.isExporting || model.comp == nil)
             }
         }

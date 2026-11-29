@@ -14,9 +14,15 @@ final class AppModel: ObservableObject {
     @Published var player: PlayerModel?
     @Published var showsShortcuts = false
 
-    /// 정해 두면 저장할 때 묻지 않는다
+    /// 저장 폴더. 정해 두지 않으면 다운로드 폴더에 저장한다.
     @Published var saveFolder: URL? {
         didSet { Defaults.saveFolder = saveFolder }
+    }
+
+    /// 실제로 저장할 폴더
+    var saveDirectory: URL {
+        saveFolder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
     }
     @Published private(set) var recentFolders: [URL] = Defaults.recentFolders
 

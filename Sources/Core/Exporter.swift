@@ -93,6 +93,7 @@ enum Exporter {
         }
         let types = session.supportedFileTypes
         session.outputFileType = types.contains(.mp4) ? .mp4 : .mov
+        try? FileManager.default.removeItem(at: url)       // 대치를 골랐을 때. 내보내기는 있는 파일에 쓰지 못한다.
         session.outputURL = url
         session.shouldOptimizeForNetworkUse = true
         session.timeRange = CMTimeRange(start: CMTime(seconds: a, preferredTimescale: 600),

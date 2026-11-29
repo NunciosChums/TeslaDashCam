@@ -537,17 +537,21 @@ final class PlayerModel: ObservableObject {
                           longitude: fix?.longitude ?? clip.event?.longitude)
     }
 
-    /// 저장 위치. 환경설정에 폴더를 정해 뒀으면 묻지 않는다.
-    private func destination(_ name: String, type: UTType) -> URL? {
-        if let folder = app.saveFolder {
-            return unique(folder.appendingPathComponent(name))
-        }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = name
-        panel.allowedContentTypes = [type]
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK else { return nil }
-        return panel.url
+    /// 저장 위치. 이름은 묻지 않고 기본 이름으로 저장 폴더에 바로 둔다.
+    /// 같은 이름이 있으면 뒤에 2 를 붙인 새 파일로 할지, 있던 파일을 대치할지만 고르게 한다.
+    private func destination(_ name: String) -> URL? {
+        let folder = app.saveDirectory
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: url.path) else { return url }
+
+        let fresh = unique(url)
+        let alert = NSAlert()
+        alert.messageText = "‘\(name)’ 파일이 이미 있습니다."
+        alert.informativeText = "‘\(fresh.lastPathComponent)’ 새 파일로 저장하거나, 있던 파일을 대치할 수 있습니다."
+        alert.addButton(withTitle: "새 파일로 저장")
+        alert.addButton(withTitle: "대치")
+        return alert.runModal() == .alertFirstButtonReturn ? fresh : url
     }
 
     private func unique(_ url: URL) -> URL {
@@ -573,7 +577,7 @@ final class PlayerModel: ObservableObject {
         }
         let name = "dashcam_\(fileStamp(comp.timeline.wallTime(range.a)))"
             + (mode == .original ? "" : "_overlay") + ".mp4"
-        guard let url = destination(name, type: .mpeg4Movie) else { return }
+        guard let url = destination(name) else { return }
 
         let mode = self.mode
         let base = feed(for: range)
@@ -637,7 +641,7 @@ final class PlayerModel: ObservableObject {
         player.pause()
         let at = position
         let name = "dashcam_\(fileStamp(comp.timeline.wallTime(at))).jpg"
-        guard let url = destination(name, type: .jpeg) else { return }
+        guard let url = destination(name) else { return }
         let base = mode == .original ? nil : feed(for: (rangeA, rangeB))
         let meta = meta(at: at)
 

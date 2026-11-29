@@ -69,10 +69,10 @@ struct AppCommands: Commands {
         }
 
         CommandGroup(after: .saveItem) {
-            Button("영상 저장…") { model.player?.saveVideo() }
+            Button("영상 저장") { model.player?.saveVideo() }
                 .keyboardShortcut("s")
                 .disabled(model.player == nil || model.player?.isExporting == true)
-            Button("정지 화면 저장…") { model.player?.saveStill() }
+            Button("정지 화면 저장") { model.player?.saveStill() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(model.player == nil)
             Divider()
@@ -129,7 +129,7 @@ struct PreferencesView: View {
             Section("저장") {
                 LabeledContent("저장 위치") {
                     HStack {
-                        Text(model.saveFolder?.lastPathComponent ?? "저장할 때마다 묻기")
+                        Text(model.saveFolder?.lastPathComponent ?? "다운로드 (기본)")
                             .foregroundStyle(.secondary)
                         Button("고르기…") { model.pickSaveFolder() }
                         if model.saveFolder != nil {
@@ -137,7 +137,7 @@ struct PreferencesView: View {
                         }
                     }
                 }
-                Text("정해 두면 묻지 않고 바로 저장합니다.")
+                Text("파일 이름은 묻지 않고 기본 이름으로 바로 저장합니다. 같은 이름이 있으면 새 파일로 할지 대치할지만 묻습니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
