@@ -156,7 +156,7 @@ struct SidePanel: View {
             HStack(spacing: 6) {
                 Button(model.plateProgress != nil ? "취소"
                        : model.selectingPlate ? "선택 그만두기"
-                       : model.plate != nil ? "다른 차 선택" : "차량 번호 읽기") {
+                       : model.plate != nil ? "다른 번호판 선택" : "차량 번호 읽기") {
                     model.togglePlateSelection()
                 }
                 if model.plate != nil {

@@ -7,7 +7,9 @@
 //
 // 읽는 차례:
 //   ① 고른 자리 앞뒤 0.6초를 한 번에 디코딩한다 (AVAssetReader — 프레임마다 되감지 않는다)
-//   ② 차를 잘라 키워 Vision 에 주고, 번호판을 찾으면 그 자리만 다시 크게 잘라 한 번 더 읽는다
+//   ② 고른 곳을 잘라 키워 Vision 에 주고, 번호판을 찾으면 그 자리만 다시 크게 잘라 한 번 더 읽는다
+//      글자를 못 읽으면 숫자가 섞인 글자 줄이나 번호판 비율의 네모로 자리만이라도 찾는다.
+//      그것도 없으면 사람에게 번호판만 골라 달라고 한다 (exact)
 //   ③ 프레임마다 나온 답을 글자 자리별로 투표한다. 갈리는 자리는 '?' 로 두고 사람이 고치게 한다
 
 import AVFoundation
@@ -26,12 +28,13 @@ struct PlateResult {
 
 enum PlateError: LocalizedError {
     case noFrames
-    case notFound
+    /// 고른 곳 안에서 번호판 자리를 찾지 못했다 — 번호판만 다시 골라 달라고 한다
+    case notLocated
 
     var errorDescription: String? {
         switch self {
         case .noFrames: return "그 자리의 영상을 읽지 못했습니다."
-        case .notFound: return "번호를 읽지 못했습니다. 확대 화면을 보고 직접 입력하세요."
+        case .notLocated: return "번호판 자리를 찾지 못했습니다. 영상에서 번호판만 끌어서 선택하세요."
         }
     }
 }
@@ -81,30 +84,47 @@ enum PlateReader {
         var crop: CGImage
     }
 
-    /// `region`(화면 비율) 안의 차를 `at` 전후로 훑어 번호를 읽는다.
-    static func read(_ comp: Composition, at: Double, region: CGRect,
+    /// `region`(화면 비율) 안의 번호판을 `at` 전후로 훑어 읽는다.
+    /// exact: `region` 이 번호판 그 자체다 — 찾지 않고 그 자리를 바로 키워 읽는다.
+    static func read(_ comp: Composition, at: Double, region: CGRect, exact: Bool = false,
                      onProgress: @Sendable @escaping (Double) -> Void) async throws -> PlateResult {
         let from = max(0, at - span)
         let to = min(comp.timeline.duration, at + span)
         guard to > from else { throw PlateError.noFrames }
 
         var sightings: [Sighting] = []
-        var fallbackCrop: CGImage?
+        /// 글자는 못 읽었지만 번호판 자리로 보이는 곳 — 가장 믿을 만하고 또렷한 한 장
+        var bestGuess: Guess?
 
         try await frames(comp, from: from, to: to) { time, frame, progress in
             onProgress(progress * 0.95)
-            guard let (car, carRect, carScale) = enlarge(frame, region: region, to: carWidth) else { return }
-            if fallbackCrop == nil { fallbackCrop = car }
 
-            for found in recognise(car) {
-                // 찾아낸 번호판 자리를 원본 화소로 되돌린다
-                let plateRect = CGRect(x: carRect.minX + found.box.minX / carScale,
-                                       y: carRect.minY + found.box.minY / carScale,
-                                       width: found.box.width / carScale,
-                                       height: found.box.height / carScale)
+            if exact {
+                guard let (tight, _, _) = enlarge(frame, region: region, to: plateWidth) else { return }
+                let crisp = sharpness(tight)
+                if let read = recognise(tight).plates.max(by: { $0.confidence < $1.confidence }) {
+                    sightings.append(Sighting(time: time, text: read.text, confidence: read.confidence,
+                                              box: region, sharpness: crisp, crop: tight))
+                } else {
+                    let guess = Guess(clue: .chosen, sharpness: crisp, crop: tight)
+                    if bestGuess.map({ guess.beats($0) }) ?? true { bestGuess = guess }
+                }
+                return
+            }
+
+            guard let (car, carRect, carScale) = enlarge(frame, region: region, to: carWidth) else { return }
+
+            // 차 그림 안의 자리(픽셀)를 원본 화면 비율로 되돌린다
+            func onScreen(_ r: CGRect) -> CGRect {
                 let w = Double(frame.extent.width), h = Double(frame.extent.height)
-                let box = CGRect(x: plateRect.minX / w, y: plateRect.minY / h,
-                                 width: plateRect.width / w, height: plateRect.height / h)
+                return CGRect(x: (carRect.minX + r.minX / carScale) / w,
+                              y: (carRect.minY + r.minY / carScale) / h,
+                              width: r.width / carScale / w, height: r.height / carScale / h)
+            }
+
+            let seen = recognise(car)
+            for found in seen.plates {
+                let box = onScreen(found.box)
 
                 // 번호판만 크게 잘라 한 번 더 읽는다 — 글자가 훨씬 커져 한글이 잘 잡힌다.
                 // 이 그림이 패널의 '확대 보정' 칸에도 들어간다.
@@ -114,18 +134,35 @@ enum PlateReader {
                                                                           dy: -box.height * 0.40),
                                                to: plateWidth) {
                     crop = tight
-                    if let closer = recognise(tight).max(by: { $0.confidence < $1.confidence }) {
+                    if let closer = recognise(tight).plates.max(by: { $0.confidence < $1.confidence }) {
                         best = closer
                     }
                 }
                 sightings.append(Sighting(time: time, text: best.text, confidence: best.confidence,
                                           box: box, sharpness: sharpness(crop), crop: crop))
             }
+            guard seen.plates.isEmpty, let spot = locate(car, text: seen.loose) else { return }
+
+            // 번호 모양으로는 못 읽었어도 번호판처럼 생긴 자리를 찾았다.
+            // 그 자리만 크게 잘라 한 번 더 읽어 보고, 그래도 안 되면 그림만이라도 남긴다.
+            let box = onScreen(spot.box)
+            guard let (tight, _, _) = enlarge(frame, region: box.insetBy(dx: -box.width * 0.12,
+                                                                         dy: -box.height * 0.45),
+                                              to: plateWidth) else { return }
+            let crisp = sharpness(tight)
+            if let read = recognise(tight).plates.max(by: { $0.confidence < $1.confidence }) {
+                sightings.append(Sighting(time: time, text: read.text, confidence: read.confidence,
+                                          box: box, sharpness: crisp, crop: tight))
+                return
+            }
+            let guess = Guess(clue: spot.clue, sharpness: crisp, crop: tight)
+            if bestGuess.map({ guess.beats($0) }) ?? true { bestGuess = guess }
         }
 
         guard !sightings.isEmpty else {
-            // 글자는 못 읽었어도 확대 그림은 보여 준다 — 눈으로 보고 직접 치면 된다
-            guard let crop = fallbackCrop else { throw PlateError.notFound }
+            // 글자는 못 읽었어도 번호판 자리를 키운 그림은 보여 준다 — 눈으로 보고 직접 치면 된다.
+            // 자리조차 못 찾았으면 사람에게 번호판만 골라 달라고 한다.
+            guard let crop = bestGuess?.crop else { throw exact ? PlateError.noFrames : PlateError.notLocated }
             onProgress(1)
             return PlateResult(text: "", crop: image(polish(crop)))
         }
@@ -188,7 +225,8 @@ enum PlateReader {
         var box: CGRect
     }
 
-    private static func recognise(_ image: CGImage) -> [Reading] {
+    /// plates: 번호판 모양으로 읽힌 것. loose: 모양은 안 맞지만 숫자가 섞인 글자 줄의 자리(픽셀).
+    private static func recognise(_ image: CGImage) -> (plates: [Reading], loose: [CGRect]) {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["ko-KR", "en-US"]
@@ -199,8 +237,12 @@ enum PlateReader {
         try? handler.perform([request])
 
         var out: [Reading] = []
+        var loose: [CGRect] = []
         let w = Double(image.width), h = Double(image.height)
         for observation in request.results ?? [] {
+            // Vision 의 좌표는 왼쪽 **아래** 기준 0…1 이다
+            let b = observation.boundingBox
+            let rect = CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h)
             var picked: (text: String, confidence: Float)?
             for candidate in observation.topCandidates(6) {
                 let text = normalize(candidate.string)
@@ -212,14 +254,113 @@ enum PlateReader {
                 }
                 if picked == nil { picked = (text, candidate.confidence * 0.6) }
             }
-            guard let picked else { continue }
-            // Vision 의 좌표는 왼쪽 **아래** 기준 0…1 이다
-            let b = observation.boundingBox
-            out.append(Reading(text: picked.text, confidence: picked.confidence,
-                               box: CGRect(x: b.minX * w, y: (1 - b.maxY) * h,
-                                           width: b.width * w, height: b.height * h)))
+            guard let picked else {
+                let digits = observation.topCandidates(1).first?.string.filter(\.isNumber).count ?? 0
+                if digits >= 2 { loose.append(rect) }
+                continue
+            }
+            out.append(Reading(text: picked.text, confidence: picked.confidence, box: rect))
         }
-        return out
+        return (out, loose)
+    }
+
+    // MARK: 글자 없이 번호판 자리 찾기
+
+    /// 번호판 자리를 무엇으로 알았나. 아래에 있을수록 믿을 만하다.
+    enum Clue: Int, Comparable {
+        /// 번호판 비율의 네모
+        case rectangle
+        /// 번호 모양은 아니지만 숫자가 읽힌 글자 줄
+        case text
+        /// 사람이 번호판만 골라 주었다
+        case chosen
+
+        static func < (a: Clue, b: Clue) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    private struct Guess {
+        var clue: Clue
+        var sharpness: Double
+        var crop: CGImage
+
+        func beats(_ other: Guess) -> Bool {
+            clue != other.clue ? clue > other.clue : sharpness > other.sharpness
+        }
+    }
+
+    /// 고른 곳 안에서 번호판으로 보이는 자리(픽셀, 왼쪽 위 기준)를 찾는다.
+    /// 숫자가 섞인 글자 줄을 먼저, 없으면 번호판 비율의 네모를 본다. 둘 다 없으면 nil.
+    static func locate(_ image: CGImage, text: [CGRect]) -> (box: CGRect, clue: Clue)? {
+        let w = Double(image.width), h = Double(image.height)
+        guard w >= 32, h >= 16 else { return nil }
+
+        // 차를 감싸 골랐다면 번호판은 가운데, 위아래로는 가운데보다 조금 아래에 있다.
+        // 번호판 언저리만 골랐을 수도 있으니 너무 세게 믿지는 않는다.
+        func place(_ r: CGRect) -> Double {
+            let dx = (r.midX / w - 0.5) / 0.45
+            let dy = (r.midY / h - 0.58) / 0.45
+            return exp(-(dx * dx + dy * dy) / 2)
+        }
+
+        let lines = text.filter { $0.width > $0.height && $0.width < w * 0.8 }
+        if let best = lines.max(by: { place($0) * $0.width < place($1) * $1.width }) {
+            return (best, .text)
+        }
+        if let best = rectangles(image).max(by: { place($0.box) * Double($0.confidence)
+                                                   < place($1.box) * Double($1.confidence) }) {
+            return (best.box, .rectangle)
+        }
+        return nil
+    }
+
+    /// 번호판 비율(긴 판 4.7:1 ~ 옛 판 2:1)의 네모를 찾는다.
+    private static func rectangles(_ image: CGImage) -> [(box: CGRect, confidence: Float)] {
+        let request = VNDetectRectanglesRequest()
+        request.minimumAspectRatio = 0.16      // 짧은 변 / 긴 변
+        request.maximumAspectRatio = 0.6
+        request.minimumSize = 0.05
+        request.minimumConfidence = 0.5
+        request.quadratureTolerance = 20
+        request.maximumObservations = 12
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+
+        let w = Double(image.width), h = Double(image.height)
+        return (request.results ?? []).compactMap { o in
+            let b = o.boundingBox
+            let r = CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h)
+            // 가로로 누운 것만. 고른 곳을 거의 다 채우는 네모는 차체나 유리일 수 있어 뺀다
+            guard r.width > r.height * 1.6, r.width > w * 0.06, r.width < w * 0.9 else { return nil }
+            // 테두리는 빼고 안쪽만 잰다. 흰·노란 판은 바탕이 밝고, 흐려도 글자 자국이 남는다.
+            // 초록 옛 판은 어둡지만 흰 글자와의 대비가 크다. 뒷유리·후미등처럼
+            // 고르게 칠해진 네모나, 번호판을 품은 차체 같은 큰 네모는 걸러 낸다.
+            let inner = r.insetBy(dx: r.width * 0.12, dy: r.height * 0.2)
+            guard let (mean, spread) = tone(image, in: inner) else { return nil }
+            let bright = mean > 0.55 && spread > 0.015
+            let contrasty = mean > 0.3 && spread > 0.12 && r.width < w * 0.6
+            guard bright || contrasty else { return nil }
+            return (r, o.confidence * Float(mean))
+        }
+    }
+
+    /// `rect`(픽셀, 왼쪽 위 기준) 안의 평균 밝기와 표준편차 (0…1).
+    private static func tone(_ image: CGImage, in rect: CGRect) -> (Double, Double)? {
+        guard let part = image.cropping(to: rect.integral) else { return nil }
+        let w = 64, h = max(4, 64 * part.height / max(1, part.width))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.draw(part, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let data = ctx.data else { return nil }
+        let p = data.bindMemory(to: UInt8.self, capacity: w * h)
+        var sum = 0.0, square = 0.0
+        for i in 0..<(w * h) {
+            let v = Double(p[i]) / 255
+            sum += v
+            square += v * v
+        }
+        let n = Double(w * h)
+        let mean = sum / n
+        return (mean, (max(0, square / n - mean * mean)).squareRoot())
     }
 
     // MARK: 여러 프레임의 답 모으기
@@ -274,6 +415,8 @@ enum PlateReader {
         var rect = CGRect(x: region.minX * w, y: region.minY * h,
                           width: region.width * w, height: region.height * h)
             .insetBy(dx: -region.width * w * 0.06, dy: -region.height * h * 0.06)
+        // 멀리 있는 차의 번호판은 몇십 화소밖에 안 된다. 너무 작으면 버리지 말고 가운데를 두고 넓힌다
+        rect = rect.insetBy(dx: -max(0, 24 - rect.width) / 2, dy: -max(0, 16 - rect.height) / 2)
         rect = rect.intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
         guard rect.width >= 16, rect.height >= 12 else { return nil }
 

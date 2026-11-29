@@ -54,6 +54,8 @@ final class PlayerModel: ObservableObject {
     @Published var plateText = "" { didSet { plate?.text = plateText } }
     @Published private(set) var plateNote = ""
     @Published var selectingPlate = false
+    /// 번호판 자리를 찾지 못해 번호판만 골라 달라고 한 참이다
+    @Published private(set) var selectingPlateOnly = false
     @Published private(set) var plateProgress: Double?
     private var plateTask: Task<Void, Never>?
 
@@ -671,18 +673,22 @@ final class PlayerModel: ObservableObject {
 
     // MARK: 앞차 번호판
 
-    /// 차를 끌어서 고르는 모드를 켜고 끈다.
+    /// 번호판이 들어간 곳을 끌어서 고르는 모드를 켜고 끈다.
     func togglePlateSelection() {
         if plateTask != nil { plateTask?.cancel(); return }
         player.pause()
         selectingPlate.toggle()
-        plateNote = selectingPlate ? "영상에서 차를 끌어서 선택하세요." : ""
+        selectingPlateOnly = false
+        plateNote = selectingPlate ? "영상에서 번호판이 들어간 곳을 끌어서 선택하세요." : ""
     }
 
-    /// region: 지금 위치에서 차를 감싼 네모 (화면 비율).
+    /// region: 지금 위치에서 번호판이 들어간 네모 (화면 비율).
+    /// 그 안에서 번호판 자리를 찾지 못하면 번호판만 다시 골라 달라고 한다.
     func readPlate(region: CGRect) {
         guard let comp else { return }
+        let exact = selectingPlateOnly
         selectingPlate = false
+        selectingPlateOnly = false
         plateTask?.cancel()
         player.pause()
         let at = position
@@ -691,7 +697,7 @@ final class PlayerModel: ObservableObject {
 
         plateTask = Task { [weak self] in
             do {
-                let result = try await PlateReader.read(comp, at: at, region: region) { p in
+                let result = try await PlateReader.read(comp, at: at, region: region, exact: exact) { p in
                     Task { @MainActor in
                         self?.plateProgress = p
                         self?.plateNote = "번호판 읽는 중… \(Int(p * 100))%"
@@ -707,6 +713,10 @@ final class PlayerModel: ObservableObject {
                     : result.uncertain ? "? 자리는 확대 화면을 보고 직접 고치세요." : ""
             } catch is CancellationError {
                 self?.plateNote = ""
+            } catch PlateError.notLocated {
+                self?.selectingPlate = true
+                self?.selectingPlateOnly = true
+                self?.plateNote = PlateError.notLocated.localizedDescription
             } catch {
                 self?.plateNote = error.localizedDescription
             }
@@ -721,6 +731,7 @@ final class PlayerModel: ObservableObject {
         plateText = ""
         plateNote = ""
         selectingPlate = false
+        selectingPlateOnly = false
     }
 
     /// 지금 보고 있는 1분 파일을 Finder 에서 보여 준다.
