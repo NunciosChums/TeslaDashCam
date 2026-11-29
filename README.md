@@ -77,6 +77,16 @@ xcode-select --install
 ./check.sh ~/Downloads/sample front --export --plate 0.41,0.386,0.195,0.308
 ```
 
+### 릴리스
+
+```bash
+./release.sh --dry-run    # 다음 버전과 지울 릴리스만 확인
+./release.sh notes.md     # notes.md 의 "바뀐 점" 으로 릴리스
+```
+
+버전은 v3, v4 … 처럼 정수로 1씩 올립니다. 새 릴리스를 올리면 이전 릴리스와 태그는 지워서
+GitHub 에는 최신 릴리스 하나만 남습니다. 릴리스한 `.app` 은 이 Mac 의 응용 프로그램 폴더에도 바로 설치됩니다.
+
 ### 매크로를 쓰지 않는 이유
 
 SDK 27 부터 SwiftUI 의 `@State` 가 매크로가 되었는데, 그 매크로 플러그인(`SwiftUIMacros`)은
