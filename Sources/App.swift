@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Updater.shared.checkOnLaunch()
         guard !pending.isEmpty, let model else { return }
         let urls = pending
         pending = []
@@ -49,6 +50,10 @@ struct AppCommands: Commands {
     @ObservedObject var model: AppModel
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("업데이트 확인…") { Updater.shared.checkManually() }
+        }
+
         CommandGroup(replacing: .newItem) {
             Button("폴더 열기…") { model.pickFolder() }
                 .keyboardShortcut("o")
@@ -136,6 +141,7 @@ struct AppCommands: Commands {
 
 struct PreferencesView: View {
     @ObservedObject var model: AppModel
+    @AppStorage("autoCheckUpdates") private var autoCheckUpdates = true
 
     var body: some View {
         Form {
@@ -151,6 +157,12 @@ struct PreferencesView: View {
                     }
                 }
                 Text("파일 이름은 묻지 않고 기본 이름으로 바로 저장합니다. 같은 이름이 있으면 새 파일로 할지 대치할지만 묻습니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("업데이트") {
+                Toggle("열 때 새 버전 확인", isOn: $autoCheckUpdates)
+                Text("새 버전이 있으면 GitHub 에서 받아 바꿔 끼우고 다시 시작할지 묻습니다. 영상이나 개인 정보는 보내지 않습니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
