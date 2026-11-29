@@ -101,9 +101,22 @@ struct AppCommands: Commands {
                 .keyboardShortcut("[")
             Button("끝 지점") { model.player?.markEnd() }
                 .keyboardShortcut("]")
+            // 이벤트 시각은 플레이어가 영상을 연 뒤에야 정해져서 이 메뉴가 알아채지 못한다.
+            // 막아 두면 이벤트가 있어도 꺼진 채로 남으므로 늘 켜 둔다 (없으면 아무 일도 안 한다).
             Button("이벤트로 이동") { model.player?.goToEvent() }
                 .keyboardShortcut("e")
-                .disabled(model.player?.eventTime == nil)
+                .disabled(model.player == nil)
+        }
+
+        CommandMenu("클립") {
+            Button("고른 클립 이어 보기") { Task { await model.merge(model.picked) } }
+                .keyboardShortcut("j")
+                .disabled(model.picked.count < 2)
+            Button("나누기") {
+                if let id = model.player?.clip.id { Task { await model.split(id) } }
+            }
+            .keyboardShortcut("j", modifiers: [.command, .shift])
+            .disabled(model.player?.clip.isMerged != true)
         }
 
         CommandMenu("카메라") {

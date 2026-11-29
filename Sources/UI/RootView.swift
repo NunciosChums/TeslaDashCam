@@ -57,9 +57,9 @@ struct ClipList: View {
     @ObservedObject var model: AppModel
     @Local private var hovered: Clip.ID?
 
-    private var selection: Binding<Clip.ID?> {
-        Binding(get: { model.selection },
-                set: { id in Task { await model.select(id) } })
+    private var selection: Binding<Set<Clip.ID>> {
+        Binding(get: { model.picked },
+                set: { ids in Task { await model.pick(ids) } })
     }
 
     var body: some View {
@@ -73,7 +73,14 @@ struct ClipList: View {
                     }
                 }
             }
-            ForEach(model.sortedClips) { clip in
+            let clips = model.sortedClips
+            ForEach(clips.indices, id: \.self) { i in
+                let clip = clips[i]
+                // 바로 다시 저장해 앞 폴더와 영상이 이어지면 두 줄 사이에 잇기 단추를 둔다.
+                // 같은 차인지는 사람이 알기 때문에 저절로 잇지는 않는다.
+                if i > 0, let pair = linkPair(clips[i - 1], clip) {
+                    LinkRow { Task { await model.merge([pair.0.id, pair.1.id]) } }
+                }
                 ClipRow(clip: clip,
                         showsRemove: hovered == clip.id || model.selection == clip.id,
                         remove: { Task { await model.remove(clip.id) } })
@@ -81,9 +88,6 @@ struct ClipList: View {
                     .onHover { inside in
                         if inside { hovered = clip.id }
                         else if hovered == clip.id { hovered = nil }
-                    }
-                    .contextMenu {
-                        Button("목록에서 제거") { Task { await model.remove(clip.id) } }
                     }
             }
             if model.removedCount > 0 {
@@ -94,6 +98,34 @@ struct ClipList: View {
             }
         }
         .listStyle(.sidebar)
+        .contextMenu(forSelectionType: Clip.ID.self) { ids in
+            if ids.count >= 2 {
+                Button("\(ids.count)개 이어 보기") { Task { await model.merge(ids) } }
+            }
+            if ids.count == 1, let id = ids.first, model.clip(id)?.isMerged == true {
+                Button("나누기") { Task { await model.split(id) } }
+            }
+            if !ids.isEmpty {
+                Divider()
+                Button(ids.count > 1 ? "목록에서 \(ids.count)개 제거" : "목록에서 제거") {
+                    Task { for id in ids { await model.remove(id) } }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if model.picked.count >= 2 {
+                HStack {
+                    Text("\(model.picked.count)개 고름").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("이어 보기") { Task { await model.merge(model.picked) } }
+                        .help("고른 클립을 하나로 이어 봅니다 (⌘J). 원본 파일은 그대로 둡니다.")
+                }
+                .font(.callout)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.bar)
+            }
+        }
         .overlay {
             if model.isScanning {
                 ProgressView("읽는 중…").controlSize(.small)
@@ -125,6 +157,32 @@ struct ClipList: View {
             }
         }
     }
+
+    /// 목록에서 이웃한 두 클립이 영상상 이어지면 (앞, 뒤) 순으로 돌려준다.
+    private func linkPair(_ a: Clip, _ b: Clip) -> (Clip, Clip)? {
+        let (older, newer) = a.start < b.start ? (a, b) : (b, a)
+        return continues(older, newer) ? (older, newer) : nil
+    }
+}
+
+/// 이어지는 두 클립 사이의 잇기 단추
+struct LinkRow: View {
+    var link: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Spacer()
+            Button(action: link) {
+                Label("이어짐 · 잇기", systemImage: "link")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("바로 다시 저장해 앞 영상과 끊김 없이 이어집니다. 누르면 하나로 이어 봅니다.")
+            Spacer()
+        }
+        .padding(.vertical, -2)
+        .selectionDisabled()
+    }
 }
 
 struct ClipRow: View {
@@ -142,7 +200,7 @@ struct ClipRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 9) {
-            Image(systemName: icon)
+            Image(systemName: clip.isMerged ? "link" : icon)
                 .foregroundStyle(clip.kind == .recent ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
                 .frame(width: 16)
                 .padding(.top, 2)
@@ -152,7 +210,13 @@ struct ClipRow: View {
                 Text(clip.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if let ev = clip.event?.timestamp {
+                let saves = clip.events.compactMap(\.timestamp)
+                if saves.count > 1 {
+                    // 이어 붙인 클립: 저장한 시각을 모두
+                    Text(saves.map { String(stamp($0).suffix(8)) }.joined(separator: " · "))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.orange)
+                } else if let ev = clip.event?.timestamp {
                     Text(([String(stamp(ev).suffix(8)), clip.event?.reasonLabel].compactMap { $0 }).joined(separator: " · "))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.orange)
@@ -213,11 +277,13 @@ struct ShortcutsView: View {
         ("← / →", "한 프레임 뒤 · 앞"),
         ("⇧← / ⇧→", "5초 뒤 · 앞"),
         ("I / O", "구간 시작 · 끝 지점"),
-        ("E", "이벤트로 이동"),
+        ("E", "이벤트로 이동 (여럿이면 다음 것)"),
         ("⌘1 … ⌘6", "카메라 바꾸기"),
         ("⌘S", "영상 저장"),
         ("⇧⌘S", "정지 화면 저장"),
         ("⌘R", "원본을 Finder 에서 보기"),
+        ("⌘J", "고른 클립 이어 보기"),
+        ("⇧⌘J", "이어 본 클립 나누기"),
         ("⌘O", "폴더 열기"),
     ]
 

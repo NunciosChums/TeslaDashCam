@@ -35,6 +35,18 @@ struct Timeline: Sendable {
         return 0
     }
 
+    /// 앞 파일이 끝나고 다음 파일이 `minGap` 초 넘게 지나서야 시작하는 자리(합성 초).
+    /// 이어 붙인 시간에서는 그 빈 시간을 건너뛰므로 시간 막대에 끊긴 자리로 보여 준다.
+    func breaks(minGap: Double = 2) -> [Double] {
+        guard starts.count > 1 else { return [] }
+        var out: [Double] = []
+        for i in 1..<starts.count where i < offsets.count {
+            let ended = starts[i - 1].addingTimeInterval(offsets[i] - offsets[i - 1])
+            if starts[i].timeIntervalSince(ended) > minGap { out.append(offsets[i]) }
+        }
+        return out
+    }
+
     /// 클립 시작(origin)부터 흐른 실제 시각 초. 텔레메트리 열쇠이며 모든 카메라에서 같다.
     func clipSeconds(_ t: Double, origin: Date) -> Double {
         wallTime(t).timeIntervalSince(origin)

@@ -24,7 +24,14 @@ final class PlayerModel: ObservableObject {
     }
     @Published var rangeA: Double = 0
     @Published var rangeB: Double = 0
-    @Published private(set) var eventTime: Double?
+    /// 저장한 순간들(합성 초), 시각 순. 이어 붙인 클립이면 폴더마다 하나씩이다.
+    @Published private(set) var eventMarks: [EventMark] = []
+    struct EventMark: Sendable {
+        var time: Double
+        var info: EventInfo
+    }
+    /// 대표 이벤트: 마지막 저장. 처음 열면 여기로 간다.
+    var eventTime: Double? { eventMarks.last?.time }
     /// 시간 막대 뒤에 까는 필름 띠. 클립을 `filmstripCount` 칸으로 고르게 나눈 각 칸 가운데의 프레임.
     @Published private(set) var filmstrip: [CGImage?] = []
     static let filmstripCount = 32
@@ -157,12 +164,11 @@ final class PlayerModel: ObservableObject {
 
         let tl = built.timeline
         // 이벤트 시각이 이 클립 안(앞뒤 2분까지 봐준다)이면 표시한다
-        if let ev = clip.event?.timestamp,
-           ev >= tl.starts[0].addingTimeInterval(-120),
-           ev <= tl.wallTime(tl.duration).addingTimeInterval(120) {
-            eventTime = tl.time(at: ev)
-        } else {
-            eventTime = nil
+        eventMarks = clip.events.compactMap { info in
+            guard let ev = info.timestamp,
+                  ev >= tl.starts[0].addingTimeInterval(-120),
+                  ev <= tl.wallTime(tl.duration).addingTimeInterval(120) else { return nil }
+            return EventMark(time: tl.time(at: ev), info: info)
         }
 
         var at = 0.0
@@ -218,9 +224,21 @@ final class PlayerModel: ObservableObject {
         Task { await seek(to: position + seconds) }
     }
 
+    /// 이벤트로 간다. 여럿이면 재생 머리 다음 것으로, 마지막 다음이면 처음으로 돌아간다.
     func goToEvent() {
-        guard let ev = eventTime else { return }
-        Task { await seek(to: ev) }
+        guard let first = eventMarks.first else { return }
+        let next = eventMarks.first { $0.time > position + 0.5 } ?? first
+        Task { await seek(to: next.time) }
+    }
+
+    func goToEvent(_ i: Int) {
+        guard eventMarks.indices.contains(i) else { return }
+        Task { await seek(to: eventMarks[i].time) }
+    }
+
+    /// 재생 머리에 가장 가까운 이벤트
+    private var nearestEventTime: Double? {
+        eventMarks.map(\.time).min { abs($0 - position) < abs($1 - position) }
     }
 
     // MARK: 구간
@@ -246,7 +264,7 @@ final class PlayerModel: ObservableObject {
     }
 
     func eventRange() {
-        guard let comp, let ev = eventTime else { return }
+        guard let comp, let ev = nearestEventTime else { return }
         rangeA = max(0, ev - 30)
         rangeB = min(comp.timeline.duration, ev + 10)
         refreshContext()

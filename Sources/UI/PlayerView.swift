@@ -96,17 +96,33 @@ struct PlayerView: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
 
-            if let ev = model.eventTime {
+            if model.eventMarks.count == 1, let mark = model.eventMarks.first {
                 HStack(spacing: 8) {
                     Image(systemName: "triangle.fill").font(.system(size: 8)).foregroundStyle(.red)
                     Text(([
-                        "이벤트 " + String(stamp(comp.timeline.wallTime(ev)).suffix(8)),
-                        model.clip.event?.reasonLabel,
+                        "이벤트 " + String(stamp(comp.timeline.wallTime(mark.time)).suffix(8)),
+                        mark.info.reasonLabel,
                     ].compactMap { $0 }).joined(separator: " · "))
                         .font(.caption)
                     Button("이동") { model.goToEvent() }
                         .buttonStyle(.link)
                         .font(.caption)
+                    Spacer()
+                }
+            } else if model.eventMarks.count > 1 {
+                // 이어 붙인 클립: 저장한 순간마다 누르면 그리로 간다
+                HStack(spacing: 8) {
+                    Image(systemName: "triangle.fill").font(.system(size: 8)).foregroundStyle(.red)
+                    Text("저장 \(model.eventMarks.count)회").font(.caption)
+                    ForEach(model.eventMarks.indices, id: \.self) { i in
+                        Button(String(stamp(comp.timeline.wallTime(model.eventMarks[i].time)).suffix(8))) {
+                            model.goToEvent(i)
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption.monospacedDigit())
+                        .help(model.eventMarks[i].info.reasonLabel ?? "")
+                    }
+                    Text("E 로 다음 저장 시각").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                 }
             }

@@ -89,14 +89,87 @@ struct Clip: Identifiable, Sendable {
     var id: String
     var kind: ClipKind
     var segments: [ClipSegment]
-    var event: EventInfo?
+    /// 저장한 순간들. 시각 순. 폴더 하나면 많아야 하나, 이어 붙인 클립이면 폴더마다 하나씩.
+    var events: [EventInfo] = []
     var cameras: [Camera]
+    /// 이어 붙인 클립이면 그 재료가 된 폴더별 클립들(시각 순). 폴더 하나짜리는 비어 있다.
+    var parts: [Clip] = []
+
+    init(id: String, kind: ClipKind, segments: [ClipSegment], event: EventInfo?, cameras: [Camera]) {
+        self.id = id
+        self.kind = kind
+        self.segments = segments
+        self.events = event.map { [$0] } ?? []
+        self.cameras = cameras
+    }
 
     var start: Date { segments[0].start }
+    var isMerged: Bool { !parts.isEmpty }
+    /// 대표 이벤트: 마지막으로 저장한 것. 다시 저장했다면 그쪽이 더 잘 보이는 장면이다.
+    var event: EventInfo? { events.last }
+    /// 이 클립을 이루는 폴더별 클립의 id. 이어 붙인 것을 기억해 둘 때 쓴다.
+    var partIDs: [String] { isMerged ? parts.map(\.id) : [id] }
+
     /// 목록에 보여 줄 한 줄 설명
     var subtitle: String {
-        [kind.label, "\(segments.count)분", event?.place].compactMap { $0 }.joined(separator: " · ")
+        [kind.label, "\(segments.count)분", isMerged ? "\(parts.count)회 저장" : nil, event?.place]
+            .compactMap { $0 }.joined(separator: " · ")
     }
+}
+
+// MARK: - 이어 붙이기
+
+/// 여러 클립을 하나로 잇는다. 원본 파일은 그대로 두고 1분 파일 목록만 시각 순으로 합친다.
+/// 같은 시각에 시작하는 1분 파일이 겹치면 카메라별로 먼저 온 것을 쓴다.
+func mergeClips(_ clips: [Clip]) -> Clip {
+    let parts = clips.flatMap { $0.isMerged ? $0.parts : [$0] }.sorted { $0.start < $1.start }
+    var byStart: [Date: ClipSegment] = [:]
+    for part in parts {
+        for seg in part.segments {
+            if var have = byStart[seg.start] {
+                have.files.merge(seg.files) { old, _ in old }
+                byStart[seg.start] = have
+            } else {
+                byStart[seg.start] = seg
+            }
+        }
+    }
+    let segments = byStart.values.sorted { $0.start < $1.start }
+    let kinds = Set(parts.map(\.kind))
+    var out = Clip(id: parts.map(\.id).joined(separator: "+"),
+                   kind: kinds.count == 1 ? kinds.first! : .saved,
+                   segments: segments, event: nil,
+                   cameras: Camera.allCases.filter { c in segments.contains { $0.files[c] != nil } })
+    out.events = parts.flatMap(\.events).sorted {
+        ($0.timestamp ?? .distantPast) < ($1.timestamp ?? .distantPast)
+    }
+    out.parts = parts
+    return out
+}
+
+/// 바로 다시 저장하면 테슬라는 앞 저장 순간부터 새로 찍은 것만 다음 폴더에 담는다.
+/// 그래서 `later` 의 첫 1분 파일이 `earlier` 를 저장한 시각(event.json)과 몇 초 안에 시작하면
+/// 영상이 끊김 없이 이어진다고 본다. 영상을 열지 않고 이름과 event.json 만 본다.
+func continues(_ earlier: Clip, _ later: Clip) -> Bool {
+    guard earlier.kind != .recent, later.kind != .recent,
+          let saved = earlier.events.last?.timestamp else { return false }
+    let d = later.start.timeIntervalSince(saved)
+    return d >= -2 && d <= 5
+}
+
+/// 기억해 둔 묶음(폴더별 클립 id 목록)대로 잇는다. 묶음에서 둘 이상이 남아 있을 때만 잇는다.
+/// 결과는 buildClips 처럼 최신 것부터.
+func applyMerges(_ clips: [Clip], groups: [[String]]) -> [Clip] {
+    var pool = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    var out: [Clip] = []
+    for group in groups {
+        let found = group.compactMap { pool[$0] }
+        guard found.count >= 2 else { continue }
+        for c in found { pool[c.id] = nil }
+        out.append(mergeClips(found))
+    }
+    out += clips.filter { pool[$0.id] != nil }
+    return out.sorted { $0.start == $1.start ? $0.id > $1.id : $0.start > $1.start }
 }
 
 // MARK: - 이름 해석

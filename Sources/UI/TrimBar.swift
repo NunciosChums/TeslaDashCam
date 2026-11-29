@@ -47,10 +47,20 @@ struct TrimBar: View {
                     .frame(width: max(0, w - H - xb), height: stripH)
                     .offset(x: xb, y: B)
 
-                if let ev = model.eventTime {
+                // 영상이 끊겨 빈 시간을 건너뛴 자리. 이어 붙인 클립에서 폴더 사이가 비어 있을 때 생긴다.
+                ForEach(comp.timeline.breaks(), id: \.self) { t in
+                    // 저장 시각(빨간 줄)과 겹치기 쉬워서 그보다 넓게 그린다
+                    Rectangle().fill(.black)
+                        .frame(width: 8, height: stripH)
+                        .overlay(Rectangle().fill(.white.opacity(0.85)).frame(width: 1).offset(x: -2.5))
+                        .overlay(Rectangle().fill(.white.opacity(0.85)).frame(width: 1).offset(x: 2.5))
+                        .offset(x: x(t) - 4, y: B)
+                }
+
+                ForEach(model.eventMarks.indices, id: \.self) { i in
                     Rectangle().fill(.red)
                         .frame(width: 2, height: stripH)
-                        .offset(x: x(ev) - 1, y: B)
+                        .offset(x: x(model.eventMarks[i].time) - 1, y: B)
                 }
 
                 TrimFrame(left: xa, right: xb, handle: H, border: B)

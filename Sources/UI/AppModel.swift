@@ -10,7 +10,10 @@ final class AppModel: ObservableObject {
     /// 폴더를 읽고 알려 줄 말 (암호화 클립, 시각을 추정한 영상 등)
     @Published var notes: [String] = []
     @Published var isScanning = false
+    /// 플레이어에 열려 있는 클립
     @Published var selection: Clip.ID?
+    /// 목록에서 고른 클립들. ⌘·⇧-클릭으로 여럿 고르면 이어 붙일 수 있다.
+    @Published var picked: Set<Clip.ID> = []
     @Published var player: PlayerModel?
     @Published var showsShortcuts = false
 
@@ -107,6 +110,7 @@ final class AppModel: ObservableObject {
         }
 
         library = buildClips(files: files, events: scan.events)
+        library.clips = applyMerges(library.clips, groups: Defaults.mergeGroups)
         var notes: [String] = []
         if library.encryptedFound { notes.append("암호화된 클립은 열 수 없습니다. 차량에서 대시캠 암호화를 끄세요.") }
         if guessed > 0 { notes.append("촬영 시각을 추정한 영상 \(guessed)개 — 시각을 확인하세요.") }
@@ -144,14 +148,49 @@ final class AppModel: ObservableObject {
         guard let at = shown.firstIndex(where: { $0.id == id }) else { return }
         library.clips.removeAll { $0.id == id }
         removedCount += 1
+        picked.remove(id)
         guard selection == id else { return }
         // 뺀 자리에 올라온 클립으로 옮긴다 (마지막이었으면 그 앞)
         let left = sortedClips
         await select(left.indices.contains(at) ? left[at].id : left.last?.id)
     }
 
+    /// 목록에서 고른 것이 바뀌었을 때. 하나만 골랐으면 그 클립을 연다.
+    func pick(_ ids: Set<Clip.ID>) async {
+        picked = ids
+        if ids.count == 1, let id = ids.first, id != selection { await select(id) }
+    }
+
+    func clip(_ id: Clip.ID) -> Clip? { library.clips.first { $0.id == id } }
+
+    // MARK: 이어 붙이기
+
+    /// 고른 클립들을 하나로 잇는다. 원본 파일은 그대로 두고, 폴더를 다시 열어도 이어진 채로 보이게 기억한다.
+    func merge(_ ids: Set<Clip.ID>) async {
+        let chosen = library.clips.filter { ids.contains($0.id) }
+        guard chosen.count >= 2 else { return }
+        let merged = mergeClips(chosen)
+        library.clips = applyMerges(library.clips.filter { !ids.contains($0.id) } + [merged], groups: [])
+        var groups = Defaults.mergeGroups.filter { Set($0).isDisjoint(with: merged.partIDs) }
+        groups.append(merged.partIDs)
+        Defaults.mergeGroups = groups
+        picked = [merged.id]
+        await select(merged.id)
+    }
+
+    /// 이어 붙인 클립을 폴더별 클립으로 되돌린다. 마지막 저장(대개 번호판 장면)을 연다.
+    func split(_ id: Clip.ID) async {
+        guard let c = clip(id), c.isMerged, let last = c.parts.last else { return }
+        library.clips = applyMerges(library.clips.filter { $0.id != id } + c.parts, groups: [])
+        let parts = Set(c.partIDs)
+        Defaults.mergeGroups = Defaults.mergeGroups.filter { Set($0).isDisjoint(with: parts) }
+        picked = [last.id]
+        await select(last.id)
+    }
+
     func select(_ id: Clip.ID?) async {
         selection = id
+        if let id, !picked.contains(id) { picked = [id] } else if id == nil { picked = [] }
         player?.close()
         guard let id, let clip = library.clips.first(where: { $0.id == id }) else {
             player = nil
@@ -169,6 +208,14 @@ enum Defaults {
     private static let recentKey = "dashcam.recentFolders"
     private static let saveKey = "dashcam.saveFolder"
     private static let oldestFirstKey = "dashcam.oldestFirst"
+    private static let mergeKey = "dashcam.mergeGroups"
+
+    /// 손으로 이어 붙인 묶음들. 묶음마다 폴더별 클립 id(폴더 이름) 목록.
+    /// 오래된 것부터 버려 200 묶음까지만 둔다.
+    static var mergeGroups: [[String]] {
+        get { UserDefaults.standard.array(forKey: mergeKey) as? [[String]] ?? [] }
+        set { UserDefaults.standard.set(Array(newValue.suffix(200)), forKey: mergeKey) }
+    }
 
     static var recentFolders: [URL] {
         get { (UserDefaults.standard.array(forKey: recentKey) as? [String] ?? []).map { URL(fileURLWithPath: $0) } }

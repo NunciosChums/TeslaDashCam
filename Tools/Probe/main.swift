@@ -41,6 +41,25 @@ for c in lib.clips {
     print("  · \(stamp(c.start))  \(c.kind.label)  \(c.segments.count)분  "
           + "카메라 \(c.cameras.map(\.label).joined(separator: "/"))  \(ev)  \(c.event?.reasonLabel ?? "-")  \(c.event?.place ?? "-")")
 }
+// 바로 다시 저장해 영상이 이어지는 폴더 (목록의 🔗 표시)
+let byTime = lib.clips.sorted { $0.start < $1.start }
+for (a, b) in zip(byTime, byTime.dropFirst()) where continues(a, b) {
+    print("  🔗 \(a.id) → \(b.id)")
+}
+if args.contains("--merge") {
+    // 이어지는 폴더를 모두 이어 붙여 본다. 합성과 끊긴 자리 계산을 확인하는 용도.
+    var groups: [[String]] = []
+    for (a, b) in zip(byTime, byTime.dropFirst()) where continues(a, b) {
+        if groups.last?.last == a.id { groups[groups.count - 1].append(b.id) } else { groups.append([a.id, b.id]) }
+    }
+    for m in applyMerges(lib.clips, groups: groups) where m.isMerged {
+        let comp = try await Media.compose(clip: m, camera: .front)
+        let evs = m.events.compactMap(\.timestamp).map { String(stamp($0).suffix(8)) }
+        print("  ⛓ \(m.subtitle)  길이 \(clock(comp.timeline.duration))  저장 \(evs.joined(separator: ", "))"
+              + "  끊긴 자리 \(comp.timeline.breaks().map(clock))")
+    }
+    exit(0)
+}
 guard let clip = lib.clips.first else { exit(1) }
 
 // ---------- 2. 합성 ----------
