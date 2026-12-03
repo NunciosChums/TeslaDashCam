@@ -8,6 +8,7 @@
 // 읽는 차례:
 //   ① 고른 자리 앞뒤 0.6초를 한 번에 디코딩한다 (AVAssetReader — 프레임마다 되감지 않는다)
 //   ② 고른 곳을 잘라 키워 Vision 에 주고, 번호판을 찾으면 그 자리만 다시 크게 잘라 한 번 더 읽는다
+//      옛 2줄 번호판은 Vision 이 두 줄을 따로 읽으므로 위아래로 붙은 줄을 이어 본다.
 //      글자를 못 읽으면 숫자가 섞인 글자 줄이나 번호판 비율의 네모로 자리만이라도 찾는다.
 //      그것도 없으면 사람에게 번호판만 골라 달라고 한다 (exact)
 //   ③ 프레임마다 나온 답을 글자 자리별로 투표한다. 갈리는 자리는 '?' 로 두고 사람이 고치게 한다
@@ -60,9 +61,30 @@ enum PlateReader {
     static let plateHangul: Set<Character> = Set(
         "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주바사아자배하허호")
 
+    /// 옛 번호판 앞머리의 시·도 이름. 2줄 판 윗줄에 「서울 74」 처럼 붙는다.
+    static let regions: Set<String> = [
+        "서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기",
+        "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주",
+    ]
+
+    /// 번호에 쓰이는 글자가 제자리에 있는가: 용도 한글(가·나·사…)과, 있다면 시·도 이름.
+    /// 길이가 9자 이상이면 앞 두 자가 시·도 이름이다 (2자 + 숫자 2~3 + 한글 + 숫자 4).
+    static func plausible(_ text: String) -> Bool {
+        let chars = Array(text)
+        guard chars.count >= 7, plateHangul.contains(chars[chars.count - 5]) else { return false }
+        return chars.count < 9 || regions.contains(String(chars[0..<2]))
+    }
+
     static func looksLikePlate(_ text: String) -> Bool {
         let t = text as NSString
         return plateShape.firstMatch(in: text, range: NSRange(location: 0, length: t.length)) != nil
+    }
+
+    /// 2줄 번호판의 아랫줄 모양: (한글 1) + 숫자 4
+    private static let lowerShape = try! NSRegularExpression(pattern: #"^[가-힣]?\d{4}$"#)
+
+    static func lowerLine(_ text: String) -> Bool {
+        lowerShape.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
     }
 
     /// 읽은 글자에서 번호판에 올 수 없는 것을 떼어 낸다.
@@ -225,6 +247,38 @@ enum PlateReader {
         var box: CGRect
     }
 
+    /// Vision 이 읽은 글자 줄 하나.
+    private struct Line {
+        /// 넘겨준 그림 안의 자리 (왼쪽 위 기준, 픽셀)
+        var rect: CGRect
+        /// 후보들 — 번호판에 올 수 없는 글자는 뗀 것
+        var candidates: [(text: String, confidence: Float)]
+        var used = false
+    }
+
+    /// 후보 가운데 번호판 모양인 것을 고른다.
+    /// 번호판에 쓰이는 한글·시·도 이름이면 그대로 채택하고, 아니면 더 나은 후보를 찾아본다.
+    private static func pick(_ candidates: [(text: String, confidence: Float)]) -> (text: String, confidence: Float)? {
+        var picked: (text: String, confidence: Float)?
+        for c in candidates where looksLikePlate(c.text) {
+            if plausible(c.text) { return c }
+            if picked == nil { picked = (c.text, c.confidence * 0.6) }
+        }
+        return picked
+    }
+
+    /// `top` 바로 아래에 `bottom` 이 붙어 있는가 — 옛 2줄 번호판(「서울 74 / 사 2104」)의 두 줄.
+    /// 윗줄은 아랫줄보다 글자가 작고, 가로로는 아랫줄 안쪽에 겹쳐 있다.
+    private static func stacked(_ top: CGRect, over bottom: CGRect) -> Bool {
+        let overlap = min(top.maxX, bottom.maxX) - max(top.minX, bottom.minX)
+        let gap = bottom.minY - top.maxY
+        return overlap > min(top.width, bottom.width) * 0.5
+            && top.midY < bottom.minY
+            && gap < bottom.height * 0.8
+            && top.height < bottom.height * 1.2
+            && top.width < bottom.width * 1.5
+    }
+
     /// plates: 번호판 모양으로 읽힌 것. loose: 모양은 안 맞지만 숫자가 섞인 글자 줄의 자리(픽셀).
     private static func recognise(_ image: CGImage) -> (plates: [Reading], loose: [CGRect]) {
         let request = VNRecognizeTextRequest()
@@ -236,30 +290,60 @@ enum PlateReader {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try? handler.perform([request])
 
-        var out: [Reading] = []
-        var loose: [CGRect] = []
         let w = Double(image.width), h = Double(image.height)
-        for observation in request.results ?? [] {
+        var lines: [Line] = (request.results ?? []).map { observation in
             // Vision 의 좌표는 왼쪽 **아래** 기준 0…1 이다
             let b = observation.boundingBox
-            let rect = CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h)
-            var picked: (text: String, confidence: Float)?
-            for candidate in observation.topCandidates(6) {
-                let text = normalize(candidate.string)
-                guard looksLikePlate(text) else { continue }
-                // 번호판에 쓰이는 한글이면 그대로 채택하고, 아니면 더 나은 후보를 찾아본다
-                if text.contains(where: plateHangul.contains) {
-                    picked = (text, candidate.confidence)
-                    break
+            return Line(rect: CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h),
+                        candidates: observation.topCandidates(6).map { (normalize($0.string), $0.confidence) })
+        }
+
+        var out: [Reading] = []
+
+        // ① 한 줄 번호판
+        for i in lines.indices {
+            guard let picked = pick(lines[i].candidates) else { continue }
+            out.append(Reading(text: picked.text, confidence: picked.confidence, box: lines[i].rect))
+            lines[i].used = true
+        }
+
+        // ② 2줄 번호판: Vision 은 두 줄을 따로 읽는다. 위아래로 붙은 두 줄을 이어 번호 모양이 되면 하나로 본다.
+        //    「서울74」+「사2104」 처럼 한글이 아랫줄에 있는 판도, 윗줄 끝에 있는 판도 이어 붙이면 같은 모양이다.
+        for t in lines.indices where !lines[t].used {
+            for b in lines.indices where b != t && !lines[b].used && !lines[t].used {
+                guard stacked(lines[t].rect, over: lines[b].rect) else { continue }
+                var joined: [(text: String, confidence: Float)] = []
+                for top in lines[t].candidates where !top.text.isEmpty {
+                    for bottom in lines[b].candidates where !bottom.text.isEmpty {
+                        joined.append((top.text + bottom.text, (top.confidence + bottom.confidence) / 2))
+                    }
                 }
-                if picked == nil { picked = (text, candidate.confidence * 0.6) }
+                guard let picked = pick(joined.sorted { $0.confidence > $1.confidence }) else { continue }
+                out.append(Reading(text: picked.text, confidence: picked.confidence,
+                                   box: lines[t].rect.union(lines[b].rect)))
+                lines[t].used = true
+                lines[b].used = true
             }
-            guard let picked else {
-                let digits = observation.topCandidates(1).first?.string.filter(\.isNumber).count ?? 0
-                if digits >= 2 { loose.append(rect) }
-                continue
+        }
+
+        // ③ 번호로는 못 읽은, 숫자가 섞인 줄. 위아래로 붙은 두 줄은 한 자리로 묶는다 — 2줄 번호판을
+        //    아랫줄만 잘라 내면 윗줄(지역·차종 번호)이 잘려 나간다.
+        //    윗줄을 아예 못 찾았어도 아랫줄이 「사2104」 처럼 (한글) + 숫자 4개뿐이면 2줄 판의 아랫줄로 보고
+        //    위로 넓혀 윗줄까지 담는다.
+        var rest = lines.filter {
+            !$0.used && ($0.candidates.first?.text.filter(\.isNumber).count ?? 0) >= 2
+        }
+        var loose: [CGRect] = []
+        while let first = rest.first {
+            rest.removeFirst()
+            var rect = first.rect
+            if let j = rest.firstIndex(where: { stacked($0.rect, over: rect) || stacked(rect, over: $0.rect) }) {
+                rect = rect.union(rest.remove(at: j).rect)
+            } else if first.candidates.contains(where: { lowerLine($0.text) }) {
+                rect = CGRect(x: rect.minX, y: max(0, rect.minY - rect.height * 0.8),
+                              width: rect.width, height: rect.maxY - max(0, rect.minY - rect.height * 0.8))
             }
-            out.append(Reading(text: picked.text, confidence: picked.confidence, box: rect))
+            loose.append(rect)
         }
         return (out, loose)
     }
@@ -378,7 +462,32 @@ enum PlateReader {
 
         var text = ""
         var uncertain = false
-        for i in 0..<length {
+        // 앞머리 시·도 이름은 두 글자를 한 덩어리로 투표한다. 「서올」 처럼 한 자만 맞게 읽은 것은
+        // 그 글자가 들어가는 시·도가 하나뿐이면 그쪽 표로 돌린다.
+        let regionLength = length >= 9 ? 2 : 0
+        if regionLength > 0 {
+            var votes: [String: Double] = [:]
+            for r in same {
+                let pair = String(r.text.prefix(2))
+                let weight = Double(r.confidence) + 0.3
+                if regions.contains(pair) {
+                    votes[pair, default: 0] += weight
+                    continue
+                }
+                let near = regions.filter { zip($0, pair).contains { $0 == $1 } }
+                if near.count == 1 { votes[near.first!, default: 0] += weight * 0.6 }
+                else { votes[pair, default: 0] += weight * 0.35 }
+            }
+            let ranked = votes.sorted { a, b in a.value == b.value ? a.key < b.key : a.value > b.value }
+            let runnerUp = ranked.count > 1 ? ranked[1].value : 0
+            if let top = ranked.first, top.value > runnerUp * 1.3, regions.contains(top.key) {
+                text = top.key
+            } else {
+                text = "??"
+                uncertain = true
+            }
+        }
+        for i in regionLength..<length {
             var votes: [Character: Double] = [:]
             for r in same {
                 let ch = Array(r.text)[i]
