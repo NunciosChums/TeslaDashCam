@@ -52,9 +52,23 @@ enum PlateReader {
 
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-    /// 한국 번호판 모양: (지역 2자) + 숫자 2~3 + 한글 1 + 숫자 4
+    /// 한국 번호판 모양: (지역 2자) + 숫자 2~3 + 한글 1 + 숫자 4.
+    /// 지역을 어느 시·도인지 못 가린 것은 '??' 로 둔다 (`unstack` 참고).
     private static let plateShape = try! NSRegularExpression(
-        pattern: #"^([가-힣]{2})?\d{2,3}[가-힣]\d{4}$"#)
+        pattern: #"^([가-힣]{2}|\?\?)?\d{2,3}[가-힣]\d{4}$"#)
+
+    /// 택시 등의 긴 번호판은 시·도 이름을 왼쪽 끝에 「서/울」 처럼 위아래로 쌓아 쓴다.
+    /// Vision 은 이것을 한 글자(「설」)로 뭉쳐 읽어 「설33바3372」 가 된다.
+    private static let stackedShape = try! NSRegularExpression(pattern: #"^[가-힣]\d{2,3}[가-힣]\d{4}$"#)
+
+    /// 맨 앞 한 글자를 세로로 쌓인 시·도 이름으로 보고 그 자리를 '??' 로 둔다.
+    /// 뭉친 글자에서 시·도를 짐작해 채우지 않는다 — 사람이 보고 고친다. 모양이 다르면 nil.
+    static func unstack(_ text: String) -> String? {
+        let ns = text as NSString
+        guard stackedShape.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+        else { return nil }
+        return "??" + text.dropFirst()
+    }
 
     /// 번호판에 실제로 쓰이는 한글. 비사업용·사업용·렌터카 용도 글자들이다.
     /// 여기에 없는 글자가 나오면 잘못 읽었을 가능성이 크므로 '?' 로 남긴다.
@@ -260,6 +274,7 @@ enum PlateReader {
     /// 번호판에 쓰이는 한글·시·도 이름이면 그대로 채택하고, 아니면 더 나은 후보를 찾아본다.
     private static func pick(_ candidates: [(text: String, confidence: Float)]) -> (text: String, confidence: Float)? {
         var picked: (text: String, confidence: Float)?
+        let candidates = candidates.map { (text: unstack($0.text) ?? $0.text, confidence: $0.confidence) }
         for c in candidates where looksLikePlate(c.text) {
             if plausible(c.text) { return c }
             if picked == nil { picked = (c.text, c.confidence * 0.6) }
@@ -462,21 +477,15 @@ enum PlateReader {
 
         var text = ""
         var uncertain = false
-        // 앞머리 시·도 이름은 두 글자를 한 덩어리로 투표한다. 「서올」 처럼 한 자만 맞게 읽은 것은
-        // 그 글자가 들어가는 시·도가 하나뿐이면 그쪽 표로 돌린다.
+        // 앞머리 시·도 이름은 두 글자를 한 덩어리로 투표한다. 시·도 이름이 아닌 것(「서올」, 못 읽은 '??')은
+        // 짐작해 고치지 않고 표만 적게 준다. 이름이 뚜렷하게 이기지 못하면 '??' 로 두고 사람이 고친다.
         let regionLength = length >= 9 ? 2 : 0
         if regionLength > 0 {
             var votes: [String: Double] = [:]
             for r in same {
                 let pair = String(r.text.prefix(2))
                 let weight = Double(r.confidence) + 0.3
-                if regions.contains(pair) {
-                    votes[pair, default: 0] += weight
-                    continue
-                }
-                let near = regions.filter { zip($0, pair).contains { $0 == $1 } }
-                if near.count == 1 { votes[near.first!, default: 0] += weight * 0.6 }
-                else { votes[pair, default: 0] += weight * 0.35 }
+                votes[pair, default: 0] += regions.contains(pair) ? weight : weight * 0.35
             }
             let ranked = votes.sorted { a, b in a.value == b.value ? a.key < b.key : a.value > b.value }
             let runnerUp = ranked.count > 1 ? ranked[1].value : 0
