@@ -122,7 +122,16 @@ let outDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROBE_OUT
 try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
 let eventTime = clip.event?.timestamp.map { comp.timeline.time(at: $0) }
-let center = eventTime ?? comp.timeline.duration / 2
+// --at HH:MM:SS 로 이벤트 시각 대신 그날의 다른 시각을 본다 (영상 위 시계 기준)
+let atTime: Double? = args.firstIndex(of: "--at").flatMap { i -> Double? in
+    guard args.count > i + 1 else { return nil }
+    let hms = args[i + 1].split(separator: ":").compactMap { Int($0) }
+    guard hms.count == 3 else { return nil }
+    let day = comp.timeline.wallTime(0)
+    let date = Calendar.current.date(bySettingHour: hms[0], minute: hms[1], second: hms[2], of: day)
+    return date.map { comp.timeline.time(at: $0) }
+}
+let center = atTime ?? eventTime ?? comp.timeline.duration / 2
 let range = (a: max(0, center - 30), b: min(comp.timeline.duration, center + 10))
 print("\n■ 구간 \(String(format: "%.1f–%.1f", range.a, range.b))초 (\(Int(range.b - range.a))초)")
 
