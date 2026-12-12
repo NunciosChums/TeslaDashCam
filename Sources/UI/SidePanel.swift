@@ -167,9 +167,14 @@ struct SidePanel: View {
             .controlSize(.small)
 
             if model.plate != nil {
-                TextField("차량 번호", text: $model.plateText)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.body.monospacedDigit())
+                HStack(spacing: 6) {
+                    TextField("차량 번호", text: $model.plateText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body.monospacedDigit())
+                    CopyButton(value: model.plateText.trimmingCharacters(in: .whitespaces))
+                        .controlSize(.small)
+                        .disabled(model.plateText.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
             if let progress = model.plateProgress {
                 ProgressView(value: progress)
@@ -315,7 +320,6 @@ private struct ReportRow: View {
     /// "열기…" 메뉴에 들어갈 지도들
     var openIn: [PlayerModel.MapTarget] = []
     var open: (PlayerModel.MapTarget) -> Void = { _ in }
-    @Local private var copied = false
 
     private var copyable: Bool {
         !value.isEmpty && value != "—" && !value.hasSuffix("중…") && value != "가져오지 못함"
@@ -341,17 +345,27 @@ private struct ReportRow: View {
                 .controlSize(.mini)
                 .fixedSize()
             }
-            Button(copied ? "복사됨" : "복사") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(value, forType: .string)
-                copied = true
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    copied = false
-                }
+            CopyButton(value: value)
+                .controlSize(.mini)
+                .disabled(!copyable)
+        }
+    }
+}
+
+/// 누르면 글을 클립보드에 넣고 잠깐 "복사됨" 으로 바뀌는 단추.
+private struct CopyButton: View {
+    let value: String
+    @Local private var copied = false
+
+    var body: some View {
+        Button(copied ? "복사됨" : "복사") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+            copied = true
+            Task {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                copied = false
             }
-            .controlSize(.mini)
-            .disabled(!copyable)
         }
     }
 }
